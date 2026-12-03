@@ -682,6 +682,29 @@ export const Login: React.FC = () => {
             </div>
           </div>
         </form>
+
+        {/* VERSIÓN IMPLEMENTADA Y FECHA DE ACTUALIZACIÓN */}
+        <div
+          className="a11y-readable"
+          aria-label={`Liceo Pro, Versión ${__APP_VERSION__}${__APP_BUILD_HASH__ ? `, compilación ${__APP_BUILD_HASH__}` : ''}. Última actualización: ${__APP_BUILD_DATE__}`}
+          style={{
+            marginTop: '1.15rem',
+            paddingTop: '0.85rem',
+            borderTop: '1px solid #e2e8f0',
+            textAlign: 'center',
+            fontSize: '0.74rem',
+            color: '#64748b',
+            lineHeight: 1.45
+          }}
+        >
+          <div style={{ fontWeight: 700, color: '#475569' }}>
+            Liceo Pro • Versión {__APP_VERSION__}
+            {__APP_BUILD_HASH__ ? ` (Comp. ${__APP_BUILD_HASH__})` : ''}
+          </div>
+          <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: '2px' }}>
+            Última actualización: {__APP_BUILD_DATE__}
+          </div>
+        </div>
       </div>
     </div>
   );
