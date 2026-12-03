@@ -14,7 +14,16 @@ import {
   isBasic1To6Course,
   getDefaultSubjectsForCourse
 } from '../utils/course';
-import { roundGrade, formatGrade } from '../utils/gradeCalculations';
+import {
+  normalizeGradeNumber,
+  roundGrade,
+  calculateRawAverage,
+  calculateAverage,
+  formatGrade,
+  isConceptualSubject,
+  numberToConcept,
+  isNearRoundingThreshold
+} from '../utils/gradeCalculations';
 import { isUserDirective } from '../utils/roles';
 
 interface GradeColumn {
@@ -422,10 +431,6 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
   const currentSubjectObj = allowedSubjects.find(s => s.id === subjectId) || allowedSubjects[0];
   const currentSubjectName = currentSubjectObj ? currentSubjectObj.name : '';
 
-  const isConceptualSubject = (name: string): boolean => {
-    const norm = (name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-    return norm.includes('religion') || norm.includes('orientacion');
-  };
   const isConceptual = useMemo(() => isConceptualSubject(currentSubjectName), [currentSubjectName]);
 
   const conceptToNumber = (concept: string): number => {
@@ -436,15 +441,6 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
     if (c === 'I') return 3.0;
     const n = parseFloat(concept);
     return isNaN(n) ? 7.0 : n;
-  };
-
-  const numberToConcept = (val: number | string): string => {
-    const num = typeof val === 'number' ? val : parseFloat(String(val));
-    if (isNaN(num) || num <= 0) return '';
-    if (num >= 6.0) return 'MB';
-    if (num >= 5.0) return 'B';
-    if (num >= 4.0) return 'S';
-    return 'I';
   };
 
   const getConceptBadgeStyle = (concept: string) => {
@@ -529,38 +525,38 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
     );
   };
 
-  // Promedio de 1er Semestre para un estudiante (Aproximación oficial MINEDUC: >= .05 sube a décima superior)
-  const getStudentSemester1Avg = (studentId: string): number | null => {
-    const cols = s1Columns.filter(c => !c.id.includes('FINAL') && c.title.toLowerCase().trim() !== 'promedio');
-    if (cols.length === 0) return null;
-    let sum = 0;
-    let count = 0;
-    cols.forEach(col => {
+  const getStudentSemesterRawVals = (studentId: string, cols: GradeColumn[]): number[] => {
+    const validCols = cols.filter(c => !c.id.includes('FINAL') && c.title.toLowerCase().trim() !== 'promedio');
+    const vals: number[] = [];
+    validCols.forEach(col => {
       const val = gradesMap[`${studentId}_${col.id}`];
-      if (val && val > 0) {
-        sum += val;
-        count++;
-      }
+      if (val && val > 0) vals.push(val);
     });
-    if (count === 0) return null;
-    return roundGrade(sum / count);
+    return vals;
   };
 
+  // Promedio sin redondeo (para auditoría y tooltip Decreto 67)
+  const getStudentSemester1RawAvg = (studentId: string): number | null =>
+    calculateRawAverage(getStudentSemesterRawVals(studentId, s1Columns));
+
+  const getStudentSemester2RawAvg = (studentId: string): number | null =>
+    calculateRawAverage(getStudentSemesterRawVals(studentId, s2Columns));
+
+  // Promedio de 1er Semestre para un estudiante (Aproximación oficial MINEDUC: >= .05 sube a décima superior)
+  const getStudentSemester1Avg = (studentId: string): number | null =>
+    calculateAverage(getStudentSemesterRawVals(studentId, s1Columns));
+
   // Promedio de 2do Semestre para un estudiante (Aproximación oficial MINEDUC: >= .05 sube a décima superior)
-  const getStudentSemester2Avg = (studentId: string): number | null => {
-    const cols = s2Columns.filter(c => !c.id.includes('FINAL') && c.title.toLowerCase().trim() !== 'promedio');
-    if (cols.length === 0) return null;
-    let sum = 0;
-    let count = 0;
-    cols.forEach(col => {
-      const val = gradesMap[`${studentId}_${col.id}`];
-      if (val && val > 0) {
-        sum += val;
-        count++;
-      }
-    });
-    if (count === 0) return null;
-    return roundGrade(sum / count);
+  const getStudentSemester2Avg = (studentId: string): number | null =>
+    calculateAverage(getStudentSemesterRawVals(studentId, s2Columns));
+
+  const getStudentAnnualRawAvg = (studentId: string): number | null => {
+    const p1 = getStudentSemester1Avg(studentId);
+    const p2 = getStudentSemester2Avg(studentId);
+    if (p1 !== null && p2 !== null) return calculateRawAverage([p1, p2]);
+    if (p1 !== null) return getStudentSemester1RawAvg(studentId) ?? p1;
+    if (p2 !== null) return getStudentSemester2RawAvg(studentId) ?? p2;
+    return null;
   };
 
   // Promedio Anual para un estudiante (Regla oficial MINEDUC Decreto 67: media aritmética P1 y P2)
@@ -568,7 +564,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
     const p1 = getStudentSemester1Avg(studentId);
     const p2 = getStudentSemester2Avg(studentId);
     if (p1 !== null && p2 !== null) {
-      return roundGrade((p1 + p2) / 2);
+      return calculateAverage([p1, p2]);
     }
     if (p1 !== null) return p1;
     if (p2 !== null) return p2;
@@ -577,18 +573,13 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
 
   // Promedio de una columna específica para el curso
   const calculateColumnAverage = (colId: string): number | null => {
-    let sum = 0;
-    let count = 0;
+    const vals: number[] = [];
     students.forEach(s => {
       if (isStudentRetired(s)) return;
       const val = gradesMap[`${s.id}_${colId}`];
-      if (val && val > 0) {
-        sum += val;
-        count++;
-      }
+      if (val && val > 0) vals.push(val);
     });
-    if (count === 0) return null;
-    return roundGrade(sum / count);
+    return calculateAverage(vals);
   };
 
   // Resumen de promedios del curso en esta asignatura
@@ -618,9 +609,9 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
       }
     });
 
-    const avgS1 = s1List.length > 0 ? roundGrade(s1List.reduce((a, b) => a + b, 0) / s1List.length) : null;
-    const avgS2 = s2List.length > 0 ? roundGrade(s2List.reduce((a, b) => a + b, 0) / s2List.length) : null;
-    const avgAnual = anList.length > 0 ? roundGrade(anList.reduce((a, b) => a + b, 0) / anList.length) : null;
+    const avgS1 = calculateAverage(s1List);
+    const avgS2 = calculateAverage(s2List);
+    const avgAnual = calculateAverage(anList);
 
     return {
       avgS1,
@@ -1352,12 +1343,13 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
 
   // AGREGAR NUEVA COLUMNA DE NOTA / EVALUACIÓN CON PERSISTENCIA EN BD
   const handleAddColumn = async () => {
-    const currentPeriodCols = period === '2do Semestre' ? s2Columns : s1Columns;
+    const targetPeriod = (period === 'Anual' || period === 'Todos') ? '1er Semestre' : period;
+    const currentPeriodCols = targetPeriod === '2do Semestre' ? s2Columns : s1Columns;
     const nextIndex = currentPeriodCols.length + 1;
     const defaultName = `N${nextIndex}`;
     const { value: title } = await Swal.fire({
       title: 'Agregar Nueva Evaluación',
-      text: `Ingresa el nombre de la nueva evaluación para ${period} (ej: ${defaultName}, Taller 1, Prueba 1):`,
+      text: `Ingresa el nombre de la nueva evaluación para ${targetPeriod} (ej: ${defaultName}, Taller 1, Prueba 1):`,
       input: 'text',
       inputValue: defaultName,
       showCancelButton: true,
@@ -1367,7 +1359,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
 
     if (title && title.trim() !== '') {
       const cleanTitle = title.trim();
-      const periodCode = period === '2do Semestre' ? 'S2' : 'S1';
+      const periodCode = targetPeriod === '2do Semestre' ? 'S2' : 'S1';
       const tempId = `COL-${levelId}-${subjectId}-${periodCode}-${Date.now()}`;
       try {
         const res = await fetch('/api/grade-columns', {
@@ -1382,7 +1374,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
             courseName: currentCourseName,
             subjectName: currentSubjectName,
             academicYear,
-            period,
+            period: targetPeriod,
             title: cleanTitle,
             weighting: 0,
             position: nextIndex
@@ -1393,7 +1385,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
         const newCol: GradeColumn = {
           id: createdId,
           title: cleanTitle,
-          period: period,
+          period: data.period || targetPeriod,
           position: data.position || nextIndex,
           is_cumulative: false
         };
@@ -1426,7 +1418,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
         const newCol: GradeColumn = {
           id: tempId,
           title: cleanTitle,
-          period: period,
+          period: targetPeriod,
           position: nextIndex,
           is_cumulative: false
         };
@@ -1437,14 +1429,15 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
 
   // AGREGAR NUEVA EVALUACIÓN ACUMULATIVA CON N SUB-NOTAS
   const handleAddCumulativeColumn = async () => {
-    const currentPeriodCols = period === '2do Semestre' ? s2Columns : s1Columns;
+    const targetPeriod = (period === 'Anual' || period === 'Todos') ? '1er Semestre' : period;
+    const currentPeriodCols = targetPeriod === '2do Semestre' ? s2Columns : s1Columns;
     const nextIndex = currentPeriodCols.length + 1;
     const defaultName = `N${nextIndex} (Acumulativa)`;
     const { value: title } = await Swal.fire({
       title: 'Crear Evaluación Acumulativa',
       html: `
         <div style="text-align: left; font-size: 0.88rem; color: #475569; margin-bottom: 0.75rem; line-height: 1.4;">
-          Una <strong>evaluación acumulativa</strong> te permite crear N sub-evaluaciones con nombre propio (ej: <em>Control 1</em>, <em>Guía de Trabajo</em>, <em>Disertación</em>) e ingresar sus notas para calcular automáticamente el promedio resultante.
+          Una <strong>evaluación acumulativa</strong> (${targetPeriod}) te permite crear N sub-evaluaciones con nombre propio (ej: <em>Control 1</em>, <em>Guía de Trabajo</em>, <em>Disertación</em>) e ingresar sus notas para calcular automáticamente el promedio resultante.
         </div>
       `,
       input: 'text',
@@ -1457,7 +1450,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
 
     if (title && title.trim() !== '') {
       const cleanTitle = title.trim();
-      const periodCode = period === '2do Semestre' ? 'S2' : 'S1';
+      const periodCode = targetPeriod === '2do Semestre' ? 'S2' : 'S1';
       const tempId = `COL-${levelId}-${subjectId}-${periodCode}-${Date.now()}`;
       try {
         const res = await fetch('/api/grade-columns', {
@@ -1472,7 +1465,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
             courseName: currentCourseName,
             subjectName: currentSubjectName,
             academicYear,
-            period,
+            period: targetPeriod,
             title: cleanTitle,
             weighting: 0,
             position: nextIndex,
@@ -1484,7 +1477,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
         const newCol: GradeColumn = {
           id: createdId,
           title: cleanTitle,
-          period: period,
+          period: data.period || targetPeriod,
           position: data.position || nextIndex,
           is_cumulative: true
         };
@@ -1515,7 +1508,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
             courseName: currentCourseName,
             subjectName: currentSubjectName,
             academicYear,
-            period
+            period: targetPeriod
           })
         }).catch(e => console.warn('Error inicializando sub-evaluaciones:', e));
 
@@ -1662,18 +1655,14 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
       const existing = newMap[`${st.id}_${finalColumnId}`];
       if (existing && existing > 0) return;
 
-      let sum = 0;
-      let count = 0;
+      const vals: number[] = [];
       evalColumns.forEach(c => {
         const val = newMap[`${st.id}_${c.id}`];
-        if (val && val > 0) {
-          sum += val;
-          count++;
-        }
+        if (val && val > 0) vals.push(val);
       });
 
-      if (count > 0) {
-        const avgNum = sum / count;
+      const avgNum = calculateAverage(vals);
+      if (avgNum !== null && avgNum > 0) {
         const concept = numberToConcept(avgNum);
         const numVal = conceptToNumber(concept);
         newMap[`${st.id}_${finalColumnId}`] = numVal;
@@ -1715,8 +1704,8 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
     }
   };
 
-  // CÁLCULO DE PROMEDIO ARITMÉTICO Y REDONDEO SEGÚN REGLA MINEDUC
-  const calculateAverage = (studentId: string) => {
+  // CÁLCULO DE PROMEDIO ARITMÉTICO Y REDONDEO SEGÚN REGLA MINEDUC (helper formateado legado)
+  const getStudentFormattedPeriodAvg = (studentId: string) => {
     if (period === '1er Semestre') {
       const s1 = getStudentSemester1Avg(studentId);
       return formatGradeValue(s1);
@@ -2272,20 +2261,30 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
                       </span>
                     )}
                   </td>
-                  {period === '2do Semestre' && (
-                    <td style={{
-                      textAlign: 'center',
-                      fontWeight: 800,
-                      fontSize: '0.95rem',
-                      color: isConceptual ? (p1 ? (p1 < 4.0 ? '#dc2626' : '#166534') : '#94a3b8') : (p1 ? (p1 < 4.0 ? '#dc2626' : '#1e40af') : '#94a3b8'),
-                      background: isConceptual ? '#f0fdf4' : '#f8fafc',
-                      padding: '0.65rem 0.75rem',
-                      borderLeft: '2px solid #e2e8f0',
-                      borderRight: '2px solid #e2e8f0'
-                    }} title="Promedio obtenido en 1er Semestre (Referencial)">
-                      {renderConceptOrGrade(p1, isConceptual)}
-                    </td>
-                  )}
+                  {period === '2do Semestre' && (() => {
+                    const p1Raw = getStudentSemester1RawAvg(s.id);
+                    const p1Border = !isConceptual && isNearRoundingThreshold(p1Raw);
+                    const p1Title = !isConceptual && p1 !== null && p1Raw !== null
+                      ? `Promedio 1er Semestre (Referencial) • Exacto: ${p1Raw.toFixed(2).replace('.', ',')} → Aprox. Decreto 67: ${formatGrade(p1, gradeScaleMode)}${p1Border ? ' (Caso borde .x4/.x5)' : ''}`
+                      : 'Promedio obtenido en 1er Semestre (Referencial)';
+                    return (
+                      <td
+                        style={{
+                          textAlign: 'center',
+                          fontWeight: 800,
+                          fontSize: '0.95rem',
+                          color: isConceptual ? (p1 ? (p1 < 4.0 ? '#dc2626' : '#166534') : '#94a3b8') : (p1 ? (p1 < 4.0 ? '#dc2626' : '#1e40af') : '#94a3b8'),
+                          background: isConceptual ? '#f0fdf4' : (p1Border ? '#fef9c3' : '#f8fafc'),
+                          padding: '0.65rem 0.75rem',
+                          borderLeft: '2px solid #e2e8f0',
+                          borderRight: '2px solid #e2e8f0'
+                        }}
+                        title={p1Title}
+                      >
+                        {renderConceptOrGrade(p1, isConceptual)}
+                      </td>
+                    );
+                  })()}
                   {evalColumns.map((col, cIdx) => {
                     const isCumulative = col.is_cumulative || col.title?.toLowerCase().includes('acumulativ') || cumulativeColumnsMap[col.id]?.isCumulative;
                     const key = `${s.id}_${col.id}`;
@@ -2443,18 +2442,28 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
                           </select>
                         </td>
                       );
-                    })() : (
-                      <td style={{
-                        textAlign: 'center',
-                        fontWeight: 800,
-                        fontSize: '0.98rem',
-                        color: isConceptual ? '#166534' : (p1 ? (p1 < 4.0 ? '#dc2626' : '#1d4ed8') : '#94a3b8'),
-                        background: isConceptual ? '#f0fdf4' : '#eff6ff',
-                        padding: '0.65rem 0.75rem'
-                      }}>
-                        {renderConceptOrGrade(p1, isConceptual)}
-                      </td>
-                    )
+                    })() : (() => {
+                      const p1Raw = getStudentSemester1RawAvg(s.id);
+                      const p1Border = !isConceptual && isNearRoundingThreshold(p1Raw);
+                      const p1Title = !isConceptual && p1 !== null && p1Raw !== null
+                        ? `Promedio exacto 1° Sem: ${p1Raw.toFixed(2).replace('.', ',')} → Aprox. Decreto 67: ${formatGrade(p1, gradeScaleMode)}${p1Border ? ' (Caso borde .x4/.x5)' : ''}`
+                        : undefined;
+                      return (
+                        <td
+                          title={p1Title}
+                          style={{
+                            textAlign: 'center',
+                            fontWeight: 800,
+                            fontSize: '0.98rem',
+                            color: isConceptual ? '#166534' : (p1 ? (p1 < 4.0 ? '#dc2626' : '#1d4ed8') : '#94a3b8'),
+                            background: isConceptual ? '#f0fdf4' : (p1Border ? '#fef9c3' : '#eff6ff'),
+                            padding: '0.65rem 0.75rem'
+                          }}
+                        >
+                          {renderConceptOrGrade(p1, isConceptual)}
+                        </td>
+                      );
+                    })()
                   )}
 
                   {/* Promedio 2° Semestre */}
@@ -2522,31 +2531,53 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
                         </select>
                       </td>
                     );
-                  })() : (
-                    <td style={{
-                      textAlign: 'center',
-                      fontWeight: 800,
-                      fontSize: '0.98rem',
-                      color: isConceptual ? '#166534' : (p2 ? (p2 < 4.0 ? '#dc2626' : '#047857') : '#94a3b8'),
-                      background: isConceptual ? '#f0fdf4' : '#ecfdf5',
-                      padding: '0.65rem 0.75rem'
-                    }}>
-                      {renderConceptOrGrade(p2, isConceptual)}
-                    </td>
-                  )}
+                  })() : (() => {
+                    const p2Raw = getStudentSemester2RawAvg(s.id);
+                    const p2Border = !isConceptual && isNearRoundingThreshold(p2Raw);
+                    const p2Title = !isConceptual && p2 !== null && p2Raw !== null
+                      ? `Promedio exacto 2° Sem: ${p2Raw.toFixed(2).replace('.', ',')} → Aprox. Decreto 67: ${formatGrade(p2, gradeScaleMode)}${p2Border ? ' (Caso borde .x4/.x5)' : ''}`
+                      : undefined;
+                    return (
+                      <td
+                        title={p2Title}
+                        style={{
+                          textAlign: 'center',
+                          fontWeight: 800,
+                          fontSize: '0.98rem',
+                          color: isConceptual ? '#166534' : (p2 ? (p2 < 4.0 ? '#dc2626' : '#047857') : '#94a3b8'),
+                          background: isConceptual ? '#f0fdf4' : (p2Border ? '#fef9c3' : '#ecfdf5'),
+                          padding: '0.65rem 0.75rem'
+                        }}
+                      >
+                        {renderConceptOrGrade(p2, isConceptual)}
+                      </td>
+                    );
+                  })()}
 
                   {/* Promedio Anual ⭐ */}
-                  <td style={{
-                    textAlign: 'center',
-                    fontWeight: 900,
-                    fontSize: '1.05rem',
-                    color: isConceptual ? '#5b21b6' : (pAnual ? (pAnual < 4.0 ? '#dc2626' : '#6b21a8') : '#94a3b8'),
-                    background: isConceptual ? '#f0fdf4' : '#faf5ff',
-                    padding: '0.65rem 0.75rem',
-                    borderLeft: '2px solid #e9d5ff'
-                  }}>
-                    {renderConceptOrGrade(pAnual, isConceptual)}
-                  </td>
+                  {(() => {
+                    const pAnualRaw = getStudentAnnualRawAvg(s.id);
+                    const pAnBorder = !isConceptual && isNearRoundingThreshold(pAnualRaw);
+                    const pAnTitle = !isConceptual && pAnual !== null && pAnualRaw !== null
+                      ? `Promedio exacto Anual: ${pAnualRaw.toFixed(2).replace('.', ',')} → Aprox. Decreto 67: ${formatGrade(pAnual, gradeScaleMode)}${pAnBorder ? ' (Caso borde .x4/.x5)' : ''}`
+                      : undefined;
+                    return (
+                      <td
+                        title={pAnTitle}
+                        style={{
+                          textAlign: 'center',
+                          fontWeight: 900,
+                          fontSize: '1.05rem',
+                          color: isConceptual ? '#5b21b6' : (pAnual ? (pAnual < 4.0 ? '#dc2626' : '#6b21a8') : '#94a3b8'),
+                          background: isConceptual ? '#f0fdf4' : (pAnBorder ? '#fef9c3' : '#faf5ff'),
+                          padding: '0.65rem 0.75rem',
+                          borderLeft: '2px solid #e9d5ff'
+                        }}
+                      >
+                        {renderConceptOrGrade(pAnual, isConceptual)}
+                      </td>
+                    );
+                  })()}
                 </tr>
               );
             })}
@@ -2606,6 +2637,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
           courseName={currentCourseName || 'Curso'}
           academicYear={academicYear}
           period={period}
+          initialScaleMode={gradeScaleMode}
           homeroomTeacher={printCourseOverview?.homeroomTeacher || (printCourseOverview as any)?.profesorJefe || (students.find((s: any) => s.profesor_jefe && s.profesor_jefe !== 'Sin Asignar')?.profesor_jefe) || undefined}
           onClose={() => setShowPrintModal(false)}
           students={students.map((s, idx) => {
@@ -2617,7 +2649,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
             evalColumns.slice(0, 10).forEach((col, cIdx) => {
               const val = gradesMap[`${s.id}_${col.id}`];
               if (val !== undefined && val > 0) {
-                nVals[`n${cIdx + 1}`] = isCurrConcept ? numberToConcept(val) : (gradeScaleMode === 'entera' ? Math.round(roundGrade(val) * 10) : roundGrade(val));
+                nVals[`n${cIdx + 1}`] = isCurrConcept ? numberToConcept(val) : roundGrade(val);
               } else {
                 nVals[`n${cIdx + 1}`] = '-';
               }
@@ -2629,7 +2661,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
             cleanS1Cols.slice(0, 10).forEach((col, cIdx) => {
               const val = gradesMap[`${s.id}_${col.id}`];
               s1NVals[`n${cIdx + 1}`] = (val !== undefined && val > 0)
-                ? (isCurrConcept ? numberToConcept(val) : (gradeScaleMode === 'entera' ? Math.round(roundGrade(val) * 10) : roundGrade(val)))
+                ? (isCurrConcept ? numberToConcept(val) : roundGrade(val))
                 : '-';
             });
 
@@ -2638,7 +2670,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
             cleanS2Cols.slice(0, 10).forEach((col, cIdx) => {
               const val = gradesMap[`${s.id}_${col.id}`];
               s2NVals[`n${cIdx + 1}`] = (val !== undefined && val > 0)
-                ? (isCurrConcept ? numberToConcept(val) : (gradeScaleMode === 'entera' ? Math.round(roundGrade(val) * 10) : roundGrade(val)))
+                ? (isCurrConcept ? numberToConcept(val) : roundGrade(val))
                 : '-';
             });
 
@@ -2652,19 +2684,53 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
               }
             });
 
+            const p1 = getStudentSemester1Avg(s.id);
+            const p2 = getStudentSemester2Avg(s.id);
+            const pAnual = getStudentAnnualAvg(s.id);
+
             const currentPeriodAvg = period === '1er Semestre'
-              ? getStudentSemester1Avg(s.id)
+              ? p1
               : period === '2do Semestre'
-              ? getStudentSemester2Avg(s.id)
-              : getStudentAnnualAvg(s.id);
+              ? p2
+              : pAnual;
 
             const activeAvg = currentPeriodAvg !== null && currentPeriodAvg !== undefined && !isNaN(currentPeriodAvg) && currentPeriodAvg > 0
               ? (isCurrConcept ? numberToConcept(currentPeriodAvg) : roundGrade(currentPeriodAvg))
               : '-';
 
-            const p1 = getStudentSemester1Avg(s.id);
-            const p2 = getStudentSemester2Avg(s.id);
-            const pAnual = getStudentAnnualAvg(s.id);
+            // Recalcular promedios generales cuando existen ediciones locales en pantalla que aún no se reflejan en printCourseOverview
+            let dynPromSem1 = (overviewSt as any)?.promedioSem1 ?? (!isCurrConcept && p1 !== null ? p1 : undefined);
+            let dynPromSem2 = (overviewSt as any)?.promedioSem2 ?? (!isCurrConcept && p2 !== null ? p2 : undefined);
+            let dynPromGeneral = overviewSt?.promedioGeneral ?? (isCurrConcept ? 0 : activeAvg);
+
+            if (!isCurrConcept && overviewSt?.subjectGrades) {
+              const recalcGeneral = (targetP: '1er Semestre' | '2do Semestre' | 'Anual'): number | null => {
+                const subAvgs: number[] = [];
+                Object.entries(overviewSt.subjectGrades).forEach(([sbKey, sbPerf]: [string, any]) => {
+                  if (sbPerf?.isConceptual || isConceptualSubject(sbKey)) return;
+                  if (normalizeStr(sbKey) === normalizeStr(currentSubjectName)) {
+                    const localVal = targetP === '1er Semestre' ? p1 : (targetP === '2do Semestre' ? p2 : pAnual);
+                    if (localVal !== null && localVal > 0) subAvgs.push(roundGrade(localVal));
+                  } else {
+                    const rawSub = targetP === '1er Semestre'
+                      ? (sbPerf?.sem1?.numericAverage ?? sbPerf?.sem1?.average)
+                      : (targetP === '2do Semestre'
+                          ? (sbPerf?.sem2?.numericAverage ?? sbPerf?.sem2?.average)
+                          : (sbPerf?.annualAverage !== '-' ? sbPerf?.annualAverage : sbPerf?.average));
+                    const nVal = normalizeGradeNumber(rawSub);
+                    if (nVal !== null && nVal > 0) subAvgs.push(roundGrade(nVal));
+                  }
+                });
+                return calculateAverage(subAvgs);
+              };
+              const rS1 = recalcGeneral('1er Semestre');
+              const rS2 = recalcGeneral('2do Semestre');
+              if (rS1 !== null) dynPromSem1 = rS1;
+              if (rS2 !== null) dynPromSem2 = rS2;
+              const targetMode = period === '2do Semestre' ? '2do Semestre' : (period === '1er Semestre' ? '1er Semestre' : 'Anual');
+              const rGen = recalcGeneral(targetMode);
+              if (rGen !== null) dynPromGeneral = rGen;
+            }
 
             return {
               id: s.id,
@@ -2672,9 +2738,9 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
               fullName: s.full_name,
               run: s.run || '',
               course: currentCourseName || 'Curso',
-              promedioGeneral: overviewSt?.promedioGeneral || (isCurrConcept ? 0 : activeAvg),
-              promedioSem1: (overviewSt as any)?.promedioSem1,
-              promedioSem2: (overviewSt as any)?.promedioSem2,
+              promedioGeneral: dynPromGeneral,
+              promedioSem1: dynPromSem1,
+              promedioSem2: dynPromSem2,
               azules: overviewSt?.azules ?? azulCount,
               rojas: overviewSt?.rojas ?? rojaCount,
               homeroomTeacher: stHomeroom && stHomeroom !== 'Sin Asignar' ? stHomeroom : undefined,
@@ -2714,9 +2780,9 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
                 if (perf && Array.isArray(perf.grades)) {
                   const subNVals: Record<string, number | string> = {};
                   for (let i = 1; i <= 10; i++) {
-                    const foundGrade = perf.grades.find((g: any) => g.label?.toLowerCase() === `nota ${i}` || g.label?.toLowerCase() === `n${i}`);
-                    const rawVal = foundGrade ? foundGrade.value : (i <= perf.grades.length ? perf.grades[i - 1]?.value || '-' : '-');
-                    subNVals[`n${i}`] = isSubConcept ? (foundGrade?.concept || (rawVal !== '-' ? numberToConcept(rawVal) : '-')) : rawVal;
+                    const gradeItem = perf.grades[i - 1];
+                    const rawVal = gradeItem ? gradeItem.value : '-';
+                    subNVals[`n${i}`] = isSubConcept ? (gradeItem?.concept || (rawVal !== '-' ? numberToConcept(rawVal) : '-')) : rawVal;
                   }
                   const effAvg = isSubConcept
                     ? (perf.conceptAverage || (typeof perf.average === 'string' && ['MB', 'B', 'S', 'I'].includes(perf.average.toUpperCase()) ? perf.average.toUpperCase() : numberToConcept(perf.average)))

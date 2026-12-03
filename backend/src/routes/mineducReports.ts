@@ -3,6 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import { query, isMysql } from '../config/db';
 import { authMiddleware, checkRoles, logAudit } from '../middleware/auth';
+import {
+  normalizeGradeBackend,
+  roundGradeBackend,
+  calculateAverageBackend,
+  isFinalManualColumnBackend,
+  isConceptualSubjectBackend
+} from '../utils/gradeCalculations';
 
 const router = Router();
 
@@ -501,38 +508,49 @@ router.get('/student-context/:run', authMiddleware, async (req: Request, res: Re
     try {
       const gradesRes = await query(`
         SELECT 
-          subject_name,
-          AVG(score) AS avg_score,
-          COUNT(score) AS total_scores
-        FROM grades
-        WHERE (student_id = $1 OR student_id = $2) AND score > 0
-        GROUP BY subject_name
-        ORDER BY avg_score DESC
+          COALESCE(s.name, g.subject_name, 'Asignatura') AS subject_name,
+          COALESCE(gc.title, g.evaluation_name, '') AS col_title,
+          g.grade_column_id,
+          COALESCE(g.grade_value, g.score) AS effective_val
+        FROM grades g
+        LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
+        LEFT JOIN subjects s ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(s.id AS TEXT)
+        WHERE (g.student_id = $1 OR g.student_id = $2)
+          AND COALESCE(g.grade_value, g.score) > 0
       `, [student.id, `STU-${cleanRun}`]);
 
       if (gradesRes.rows && gradesRes.rows.length > 0) {
-        const rows = gradesRes.rows;
-        let sum = 0;
-        let count = 0;
-        rows.forEach((r: any) => {
-          const val = parseFloat(r.avg_score);
-          if (!isNaN(val)) {
-            sum += val;
-            count++;
-          }
+        const bySubject = new Map<string, number[]>();
+        gradesRes.rows.forEach((r: any) => {
+          const sName = String(r.subject_name || 'Asignatura').trim();
+          if (isConceptualSubjectBackend(sName)) return;
+          if (isFinalManualColumnBackend(r.col_title, r.grade_column_id)) return;
+          const val = normalizeGradeBackend(r.effective_val);
+          if (val === null) return;
+          if (!bySubject.has(sName)) bySubject.set(sName, []);
+          bySubject.get(sName)!.push(val);
         });
 
-        const overall = count > 0 ? Math.round(((sum / count) + 1e-9) * 10) / 10 : null;
-        const top = rows.slice(0, 3).map((r: any) => `${r.subject_name} (${(Math.round((parseFloat(r.avg_score) + 1e-9) * 10) / 10).toFixed(1)})`);
-        const bottom = rows.length > 3 
-          ? rows.slice(-3).reverse().map((r: any) => `${r.subject_name} (${(Math.round((parseFloat(r.avg_score) + 1e-9) * 10) / 10).toFixed(1)})`)
+        const subjectSummaries = Array.from(bySubject.entries())
+          .map(([subjectName, vals]) => ({
+            subjectName,
+            avg: calculateAverageBackend(vals),
+            count: vals.length
+          }))
+          .filter((s): s is { subjectName: string; avg: number; count: number } => s.avg !== null && s.avg > 0)
+          .sort((a, b) => b.avg - a.avg);
+
+        const overall = calculateAverageBackend(subjectSummaries.map(s => s.avg));
+        const top = subjectSummaries.slice(0, 3).map(s => `${s.subjectName} (${s.avg.toFixed(1)})`);
+        const bottom = subjectSummaries.length > 3
+          ? subjectSummaries.slice(-3).reverse().map(s => `${s.subjectName} (${s.avg.toFixed(1)})`)
           : [];
 
         gradesSummary = {
           overallAverage: overall,
           topSubjects: top,
           needsSupportSubjects: bottom,
-          totalGradesCount: rows.reduce((acc: number, r: any) => acc + parseInt(r.total_scores || '0', 10), 0)
+          totalGradesCount: subjectSummaries.reduce((acc, s) => acc + s.count, 0)
         };
       }
     } catch (gErr) {

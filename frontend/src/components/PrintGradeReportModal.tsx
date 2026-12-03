@@ -8,29 +8,16 @@ import {
   detectReportTemplateKey,
   getQualifierStyle
 } from '../utils/personalityIndicators';
-import { roundGrade } from '../utils/gradeCalculations';
+import {
+  roundGrade,
+  formatGrade,
+  isConceptualSubject as isConceptualSubjectUtil,
+  numberToConcept as numberToConceptUtil
+} from '../utils/gradeCalculations';
 
 // HELPERS PARA ASIGNATURAS CONCEPTUALES (RELIGIÓN Y ORIENTACIÓN - DECRETOS 67/2018 Y 924/1983 MINEDUC)
-export const isConceptualSubject = (name: string): boolean => {
-  const norm = String(name || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
-  return norm.includes('religion') || norm.includes('orientacion');
-};
-
-export const numberToConcept = (val: any): string => {
-  if (val === undefined || val === null || val === '' || val === '-' || val === 0 || val === '0') return '-';
-  const strVal = String(val).trim().toUpperCase();
-  if (['MB', 'B', 'S', 'I'].includes(strVal)) return strVal;
-  const num = typeof val === 'number' ? val : parseFloat(String(val).replace(',', '.'));
-  if (isNaN(num) || num <= 0) return '-';
-  if (num >= 5.95) return 'MB';
-  if (num >= 4.95) return 'B';
-  if (num >= 3.95) return 'S';
-  return 'I';
-};
+export const isConceptualSubject = isConceptualSubjectUtil;
+export const numberToConcept = numberToConceptUtil;
 
 export interface SubjectSemesterBreakdown {
   n1?: number | string;
@@ -90,6 +77,7 @@ interface PrintGradeReportModalProps {
   onClose: () => void;
   initialStudentId?: string;
   initialReportType?: 'grades' | 'personality' | 'both';
+  initialScaleMode?: 'decimal' | 'entera';
 }
 
 export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
@@ -101,7 +89,8 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
   students = [],
   onClose,
   initialStudentId,
-  initialReportType = 'grades'
+  initialReportType = 'grades',
+  initialScaleMode = 'decimal'
 }) => {
   const [printMode, setPrintMode] = useState<'single' | 'all'>('single');
   const [reportType, setReportType] = useState<'grades' | 'personality' | 'both'>(initialReportType);
@@ -110,6 +99,8 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
   );
   // Escala de impresión interactiva (porcentaje, ej: 100%, 85%, 70%)
   const [printScale, setPrintScale] = useState<number>(100);
+  // Escala de notas en el informe (decimal 1.0-7.0 o entera 10-70)
+  const [gradeScaleMode, setGradeScaleMode] = useState<'decimal' | 'entera'>(initialScaleMode);
 
   // Pauta oficial de Informe al Hogar / Personalidad según nivel del curso
   const [reportLevelKey, setReportLevelKey] = useState<ReportLevelKey>(() =>
@@ -706,7 +697,7 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
               {/* SELECTOR DE ESCALA DE IMPRESIÓN */}
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: '#e2e8f0', padding: '3px 8px', borderRadius: '8px' }}>
                 <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#334155' }}>
-                  📏 Escala:
+                  📏 Zoom:
                 </span>
                 <select
                   value={printScale}
@@ -729,6 +720,31 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
                   <option value={80}>80% (Reducido)</option>
                   <option value={75}>75% (Muy reducido)</option>
                   <option value={70}>70% (Ultra compacto)</option>
+                </select>
+              </div>
+
+              {/* SELECTOR DE ESCALA DE CALIFICACIONES (DECIMAL VS ENTERA) */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: '#e2e8f0', padding: '3px 8px', borderRadius: '8px' }}>
+                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#334155' }}>
+                  🎯 Notas:
+                </span>
+                <select
+                  value={gradeScaleMode}
+                  onChange={e => setGradeScaleMode(e.target.value as 'decimal' | 'entera')}
+                  style={{
+                    padding: '0.36rem 0.5rem',
+                    borderRadius: '6px',
+                    border: '1px solid #cbd5e1',
+                    fontWeight: 700,
+                    fontSize: '0.78rem',
+                    background: '#ffffff',
+                    color: '#0f172a',
+                    cursor: 'pointer'
+                  }}
+                  title="Elegir visualización de notas en escala decimal (1.0 - 7.0) o entera (10 - 70)"
+                >
+                  <option value="decimal">1.0 - 7.0</option>
+                  <option value="entera">10 - 70</option>
                 </select>
               </div>
 
@@ -1033,8 +1049,8 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
             </div>
           ) : (
             studentsToPrint.map((st, sIndex) => {
-              const avgNum = typeof st.promedioGeneral === 'number' ? st.promedioGeneral : parseFloat(String(st.promedioGeneral).replace(',', '.'));
-              const isApproved = isNaN(avgNum) || avgNum >= 4.0;
+              const avgNum = roundGrade(st.promedioGeneral);
+              const isApproved = avgNum <= 0 || avgNum >= 4.0;
               const displayCourseName = st.course && st.course !== 'Curso' ? st.course : courseName;
               const activeSubjectGrades = st.subjectGrades ? st.subjectGrades.filter(hasAnyGrade) : [];
               const studentEval = getStudentEvaluation(st);
@@ -1121,118 +1137,60 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
 
                       {/* TABLA DE NOTAS */}
                       {(() => {
-                        const renderGrade = (val: any, isConceptual = false) => {
+                        const getConceptColor = (c: string) => {
+                          if (c === 'B') return '#1d4ed8';
+                          if (c === 'S') return '#b45309';
+                          if (c === 'I') return '#dc2626';
+                          return '#15803d'; // MB
+                        };
+
+                        const formatGradeCell = (val: any, isConceptual = false, variant: 'partial' | 'avg' | 'annual' = 'partial') => {
                           if (val === undefined || val === null || val === '' || val === 0 || val === '0' || val === '-') return '-';
-                          if (isConceptual) {
-                            const concept = numberToConcept(val);
-                            if (concept === '-') return '-';
-                            let color = '#15803d'; // MB
-                            if (concept === 'B') color = '#1d4ed8';
-                            else if (concept === 'S') color = '#b45309';
-                            else if (concept === 'I') color = '#dc2626';
-                            return (
-                              <span style={{ color, fontWeight: 800 }}>
-                                {concept}
-                              </span>
-                            );
-                          }
                           const strVal = String(val).trim().toUpperCase();
-                          if (['MB', 'B', 'S', 'I'].includes(strVal)) {
-                            let color = '#15803d';
-                            if (strVal === 'B') color = '#1d4ed8';
-                            else if (strVal === 'S') color = '#b45309';
-                            else if (strVal === 'I') color = '#dc2626';
+                          const isConceptText = ['MB', 'B', 'S', 'I'].includes(strVal);
+
+                          if (isConceptual || isConceptText) {
+                            const concept = isConceptText ? strVal : numberToConcept(val);
+                            if (concept === '-') return '-';
+                            const color = getConceptColor(concept);
+                            if (variant === 'partial') {
+                              return <span style={{ color, fontWeight: 800 }}>{concept}</span>;
+                            }
                             return (
-                              <span style={{ color, fontWeight: 800 }}>
-                                {strVal}
-                              </span>
+                              <strong style={{ color, fontWeight: 900, fontSize: variant === 'annual' ? '0.9rem' : '0.85rem' }}>
+                                {concept}
+                              </strong>
                             );
                           }
-                          const num = typeof val === 'number' ? val : parseFloat(String(val).replace(',', '.'));
-                          if (isNaN(num) || num <= 0) return '-';
-                          const rounded = roundGrade(num);
-                          const formatted = rounded.toFixed(1);
+
+                          const rounded = roundGrade(val);
+                          if (rounded <= 0) return '-';
+                          const formatted = formatGrade(rounded, gradeScaleMode, '-', '.');
                           const isRed = rounded < 4.0;
+                          if (variant === 'partial') {
+                            return (
+                              <span style={{ color: isRed ? '#dc2626' : '#1d4ed8', fontWeight: isRed ? 800 : 700 }}>
+                                {formatted}
+                              </span>
+                            );
+                          }
+                          if (variant === 'annual') {
+                            return (
+                              <strong style={{ color: isRed ? '#dc2626' : '#15803d', fontSize: '0.88rem', fontWeight: 900 }}>
+                                {formatted}
+                              </strong>
+                            );
+                          }
                           return (
-                            <span style={{ color: isRed ? '#dc2626' : '#1d4ed8', fontWeight: isRed ? 800 : 700 }}>
+                            <strong style={{ color: isRed ? '#dc2626' : '#1e40af', fontSize: '0.82rem', fontWeight: 900 }}>
                               {formatted}
-                            </span>
-                          );
-                        };
-
-                        const avgFormatted = (val: any, isConceptual = false) => {
-                          if (val === undefined || val === null || val === '' || val === '-') return '-';
-                          if (isConceptual) {
-                            const concept = numberToConcept(val);
-                            if (concept === '-') return '-';
-                            let color = '#15803d';
-                            if (concept === 'B') color = '#1d4ed8';
-                            else if (concept === 'S') color = '#b45309';
-                            else if (concept === 'I') color = '#dc2626';
-                            return (
-                              <strong style={{ color, fontWeight: 900, fontSize: '0.85rem' }}>
-                                {concept}
-                              </strong>
-                            );
-                          }
-                          const strVal = String(val).trim().toUpperCase();
-                          if (['MB', 'B', 'S', 'I'].includes(strVal)) {
-                            let color = '#15803d';
-                            if (strVal === 'B') color = '#1d4ed8';
-                            else if (strVal === 'S') color = '#b45309';
-                            else if (strVal === 'I') color = '#dc2626';
-                            return (
-                              <strong style={{ color, fontWeight: 900, fontSize: '0.85rem' }}>
-                                {strVal}
-                              </strong>
-                            );
-                          }
-                          const num = typeof val === 'number' ? val : parseFloat(String(val).replace(',', '.'));
-                          if (isNaN(num) || num <= 0) return '-';
-                          const rounded = roundGrade(num);
-                          return (
-                            <strong style={{ color: rounded < 4.0 ? '#dc2626' : '#1e40af', fontSize: '0.82rem', fontWeight: 900 }}>
-                              {rounded.toFixed(1)}
                             </strong>
                           );
                         };
 
-                        const annualAvgFormatted = (val: any, isConceptual = false) => {
-                          if (val === undefined || val === null || val === '' || val === '-') return '-';
-                          if (isConceptual) {
-                            const concept = numberToConcept(val);
-                            if (concept === '-') return '-';
-                            let color = '#15803d';
-                            if (concept === 'B') color = '#1d4ed8';
-                            else if (concept === 'S') color = '#b45309';
-                            else if (concept === 'I') color = '#dc2626';
-                            return (
-                              <strong style={{ color, fontWeight: 900, fontSize: '0.9rem' }}>
-                                {concept}
-                              </strong>
-                            );
-                          }
-                          const strVal = String(val).trim().toUpperCase();
-                          if (['MB', 'B', 'S', 'I'].includes(strVal)) {
-                            let color = '#15803d';
-                            if (strVal === 'B') color = '#1d4ed8';
-                            else if (strVal === 'S') color = '#b45309';
-                            else if (strVal === 'I') color = '#dc2626';
-                            return (
-                              <strong style={{ color, fontWeight: 900, fontSize: '0.9rem' }}>
-                                {strVal}
-                              </strong>
-                            );
-                          }
-                          const num = typeof val === 'number' ? val : parseFloat(String(val).replace(',', '.'));
-                          if (isNaN(num) || num <= 0) return '-';
-                          const rounded = roundGrade(num);
-                          return (
-                            <strong style={{ color: rounded < 4.0 ? '#dc2626' : '#15803d', fontSize: '0.88rem', fontWeight: 900 }}>
-                              {rounded.toFixed(1)}
-                            </strong>
-                          );
-                        };
+                        const renderGrade = (val: any, isConceptual = false) => formatGradeCell(val, isConceptual, 'partial');
+                        const avgFormatted = (val: any, isConceptual = false) => formatGradeCell(val, isConceptual, 'avg');
+                        const annualAvgFormatted = (val: any, isConceptual = false) => formatGradeCell(val, isConceptual, 'annual');
 
                         return (
                           <>
@@ -1398,72 +1356,88 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
                             )}
 
                             {/* CUADRO DE RESUMEN Y PROMEDIO GENERAL */}
-                            {period === 'Anual' ? (
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0.4rem 0.85rem', marginBottom: '0.45rem' }}>
-                                <div>
-                                  <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
-                                    RESUMEN ANUAL DE RENDIMIENTO
-                                  </div>
-                                  <div style={{ fontSize: '0.78rem', color: '#334155', marginTop: '0.15rem', display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
-                                    <span>Promedio 1° Sem: <strong style={{ color: '#1e40af' }}>{st.promedioSem1 || '-'}</strong></span>
-                                    <span>•</span>
-                                    <span>Promedio 2° Sem: <strong style={{ color: '#5b21b6' }}>{st.promedioSem2 || '-'}</strong></span>
-                                    <span>•</span>
-                                    <span>Notas Azules: <strong style={{ color: '#1d4ed8' }}>{st.azules}</strong> | Rojas: <strong style={{ color: '#dc2626' }}>{st.rojas}</strong></span>
-                                    <span>•</span>
-                                    <span>Situación: <span style={{ background: isApproved ? '#dcfce7' : '#fee2e2', color: isApproved ? '#166534' : '#991b1b', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', fontSize: '0.72rem' }}>{isApproved ? 'PROMOVIDO(A)' : 'EN EVALUACIÓN'}</span></span>
-                                  </div>
-                                </div>
+                            {(() => {
+                              const fmtSummaryAvg = (v: any) => {
+                                if (v === undefined || v === null || v === '' || v === '-') return '-';
+                                const r = roundGrade(v);
+                                return r > 0 ? formatGrade(r, gradeScaleMode, '-', '.') : '-';
+                              };
+                              const sem1Display = fmtSummaryAvg(st.promedioSem1);
+                              const sem2Display = fmtSummaryAvg(st.promedioSem2);
+                              const generalDisplay = fmtSummaryAvg(st.promedioGeneral);
 
-                                <div style={{ textAlign: 'right', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                                  <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', lineHeight: 1.15 }}>
-                                    PROMEDIO GENERAL<br />ANUAL:
-                                  </div>
-                                  <div style={{
-                                    fontSize: '1.35rem',
-                                    fontWeight: 900,
-                                    color: isApproved ? '#15803d' : '#dc2626',
-                                    background: '#ffffff',
-                                    padding: '0.15rem 0.75rem',
-                                    borderRadius: '6px',
-                                    border: '2px solid #b45309',
-                                    lineHeight: 1.2
-                                  }}>
-                                    {typeof st.promedioGeneral === 'number' ? roundGrade(st.promedioGeneral).toFixed(1) : st.promedioGeneral}
-                                  </div>
-                                </div>
-                              </div>
-                            ) : (
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0.4rem 0.85rem', marginBottom: '0.45rem' }}>
-                                <div>
-                                  <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
-                                    RESUMEN DE CALIFICACIONES
-                                  </div>
-                                  <div style={{ fontSize: '0.78rem', color: '#334155', marginTop: '0.15rem', display: 'flex', gap: '0.75rem' }}>
-                                    <span>Notas Azules (≥4.0): <strong style={{ color: '#1d4ed8' }}>{st.azules}</strong></span>
-                                    <span>Notas Rojas (&lt;4.0): <strong style={{ color: '#dc2626' }}>{st.rojas}</strong></span>
-                                  </div>
-                                </div>
+                              return period === 'Anual' ? (
+                                <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0.4rem 0.85rem', marginBottom: '0.45rem' }}>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <div>
+                                      <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+                                        RESUMEN ANUAL DE RENDIMIENTO
+                                      </div>
+                                      <div style={{ fontSize: '0.78rem', color: '#334155', marginTop: '0.15rem', display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
+                                        <span>Promedio 1° Sem: <strong style={{ color: '#1e40af' }}>{sem1Display}</strong></span>
+                                        <span>•</span>
+                                        <span>Promedio 2° Sem: <strong style={{ color: '#5b21b6' }}>{sem2Display}</strong></span>
+                                        <span>•</span>
+                                        <span>Notas Azules: <strong style={{ color: '#1d4ed8' }}>{st.azules}</strong> | Rojas: <strong style={{ color: '#dc2626' }}>{st.rojas}</strong></span>
+                                        <span>•</span>
+                                        <span>Situación: <span style={{ background: isApproved ? '#dcfce7' : '#fee2e2', color: isApproved ? '#166534' : '#991b1b', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', fontSize: '0.72rem' }}>{isApproved ? 'PROMOVIDO(A)' : 'EN EVALUACIÓN'}</span></span>
+                                      </div>
+                                    </div>
 
-                                <div style={{ textAlign: 'right', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                                  <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
-                                    PROMEDIO GENERAL:
+                                    <div style={{ textAlign: 'right', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                      <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', lineHeight: 1.15 }}>
+                                        PROMEDIO GENERAL<br />ANUAL:
+                                      </div>
+                                      <div style={{
+                                        fontSize: '1.35rem',
+                                        fontWeight: 900,
+                                        color: isApproved ? '#15803d' : '#dc2626',
+                                        background: '#ffffff',
+                                        padding: '0.15rem 0.75rem',
+                                        borderRadius: '6px',
+                                        border: '2px solid #b45309',
+                                        lineHeight: 1.2
+                                      }}>
+                                        {generalDisplay}
+                                      </div>
+                                    </div>
                                   </div>
-                                  <div style={{
-                                    fontSize: '1.35rem',
-                                    fontWeight: 900,
-                                    color: isApproved ? '#1d4ed8' : '#dc2626',
-                                    background: '#ffffff',
-                                    padding: '0.15rem 0.75rem',
-                                    borderRadius: '6px',
-                                    border: '2px solid #94a3b8',
-                                    lineHeight: 1.2
-                                  }}>
-                                    {typeof st.promedioGeneral === 'number' ? roundGrade(st.promedioGeneral).toFixed(1) : st.promedioGeneral}
+                                  <div style={{ fontSize: '0.64rem', color: '#64748b', marginTop: '0.28rem', paddingTop: '0.22rem', borderTop: '1px dashed #cbd5e1' }}>
+                                    Cálculo oficial Decreto 67/2018 (aproximación estándar ≥ 0.05 sube): el Promedio Anual de cada asignatura promedia sus promedios semestrales, y el Promedio General Anual promedia dichos promedios anuales por asignatura.
                                   </div>
                                 </div>
-                              </div>
-                            )}
+                              ) : (
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0.4rem 0.85rem', marginBottom: '0.45rem' }}>
+                                  <div>
+                                    <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
+                                      RESUMEN DE CALIFICACIONES
+                                    </div>
+                                    <div style={{ fontSize: '0.78rem', color: '#334155', marginTop: '0.15rem', display: 'flex', gap: '0.75rem' }}>
+                                      <span>Notas Azules (≥4.0): <strong style={{ color: '#1d4ed8' }}>{st.azules}</strong></span>
+                                      <span>Notas Rojas (&lt;4.0): <strong style={{ color: '#dc2626' }}>{st.rojas}</strong></span>
+                                    </div>
+                                  </div>
+
+                                  <div style={{ textAlign: 'right', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                    <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
+                                      PROMEDIO GENERAL:
+                                    </div>
+                                    <div style={{
+                                      fontSize: '1.35rem',
+                                      fontWeight: 900,
+                                      color: isApproved ? '#1d4ed8' : '#dc2626',
+                                      background: '#ffffff',
+                                      padding: '0.15rem 0.75rem',
+                                      borderRadius: '6px',
+                                      border: '2px solid #94a3b8',
+                                      lineHeight: 1.2
+                                    }}>
+                                      {generalDisplay}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })()}
 
                             {/* LEYENDA OFICIAL DE EVALUACIÓN CONCEPTUAL (DECRETOS 67/2018 Y 924/1983 MINEDUC) */}
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.67rem', color: '#64748b', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '0.22rem 0.55rem', marginBottom: '0.5rem' }}>

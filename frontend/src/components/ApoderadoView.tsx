@@ -5,7 +5,7 @@ import { UserProfileModal } from './UserProfileModal';
 import { SubmitStatementModal, PendingStatementItem } from './SubmitStatementModal';
 import { ThermalReceiptPreviewModal, ThermalPassData } from './ThermalPassReceipt';
 import { PERSONALITY_REPORT_TEMPLATES, detectReportTemplateKey, getQualifierStyle } from '../utils/personalityIndicators';
-import { roundGrade } from '../utils/gradeCalculations';
+import { roundGrade, calculateAverage, isConceptualSubject, numberToConcept } from '../utils/gradeCalculations';
 
 interface ApoderadoViewProps {
   token: string;
@@ -32,23 +32,6 @@ interface Subject {
   status: string;
   grades: Grade[];
 }
-
-const isConceptualSubject = (name: string): boolean => {
-  const norm = String(name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-  return norm.includes('religion') || norm.includes('orientacion');
-};
-
-const numberToConcept = (val: any): string => {
-  if (val === undefined || val === null || val === '' || val === '-' || val === 0 || val === '0') return '-';
-  const strVal = String(val).trim().toUpperCase();
-  if (['MB', 'B', 'S', 'I'].includes(strVal)) return strVal;
-  const num = typeof val === 'number' ? val : parseFloat(String(val).replace(',', '.'));
-  if (isNaN(num) || num <= 0) return '-';
-  if (num >= 5.95) return 'MB';
-  if (num >= 4.95) return 'B';
-  if (num >= 3.95) return 'S';
-  return 'I';
-};
 
 interface RedGradeDetail {
   subjectName: string;
@@ -731,7 +714,7 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                       textAlign: 'center',
                       boxShadow: '0 2px 4px rgba(220, 38, 38, 0.1)'
                     }}>
-                      {rg.gradeValue.toFixed(1)}
+                      {roundGrade(rg.gradeValue).toFixed(1)}
                     </div>
                   </div>
                 ))}
@@ -755,12 +738,27 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
               <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.2rem' }}>Prof. Jefe: {currentPupilo.profesorJefe}</div>
             </div>
 
-            <div>
-              <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Promedio General</div>
-              <div style={{ fontSize: '1.75rem', fontWeight: 800, color: currentPupilo.promedioGeneral >= 5.5 ? '#16a34a' : (currentPupilo.promedioGeneral > 0 ? '#2563eb' : '#64748b') }}>
-                {currentPupilo.promedioGeneral > 0 ? roundGrade(currentPupilo.promedioGeneral).toFixed(1) : '-'}
-              </div>
-            </div>
+            {(() => {
+              const displayedOverall = selectedSemester === 1
+                ? (currentPupilo.sem1PromedioGeneral ?? currentPupilo.promedioGeneral ?? 0)
+                : selectedSemester === 2
+                  ? (currentPupilo.sem2PromedioGeneral ?? currentPupilo.promedioGeneral ?? 0)
+                  : (currentPupilo.promedioGeneral ?? 0);
+              const avgLabel = selectedSemester === 1
+                ? 'Promedio 1° Semestre'
+                : selectedSemester === 2
+                  ? 'Promedio 2° Semestre'
+                  : 'Promedio General Anual';
+              const roundedOverall = displayedOverall > 0 ? roundGrade(displayedOverall) : 0;
+              return (
+                <div>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>{avgLabel}</div>
+                  <div style={{ fontSize: '1.75rem', fontWeight: 800, color: roundedOverall >= 5.5 ? '#16a34a' : (roundedOverall >= 4.0 ? '#2563eb' : (roundedOverall > 0 ? '#dc2626' : '#64748b')) }}>
+                    {roundedOverall > 0 ? roundedOverall.toFixed(1) : '-'}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div>
               <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Asistencia Acumulada</div>
@@ -979,11 +977,11 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                             selectedSemester === 'all' ? true : (gr.semester || 1) === selectedSemester
                           );
                           const displayAvg = selectedSemester === 1
-                            ? (sub.sem1Average ?? (visibleGrades.length > 0 ? roundGrade(visibleGrades.reduce((s, g) => s + g.value, 0) / visibleGrades.length) : 0))
+                            ? (sub.sem1Average ?? (visibleGrades.length > 0 ? (calculateAverage(visibleGrades.map(g => g.value)) ?? 0) : 0))
                             : selectedSemester === 2
-                              ? (sub.sem2Average ?? (visibleGrades.length > 0 ? roundGrade(visibleGrades.reduce((s, g) => s + g.value, 0) / visibleGrades.length) : 0))
+                              ? (sub.sem2Average ?? (visibleGrades.length > 0 ? (calculateAverage(visibleGrades.map(g => g.value)) ?? 0) : 0))
                               : sub.average;
-                          const displayStatus = visibleGrades.length === 0
+                          const displayStatus = visibleGrades.length === 0 && displayAvg <= 0
                             ? 'SIN NOTAS'
                             : sub.isConceptual
                               ? (displayAvg < 4.0 ? 'REPROBADO' : 'APROBADO')
@@ -1042,7 +1040,9 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                                 </td>
                                 <td style={{ padding: '0.8rem 1rem', textAlign: 'center', fontWeight: 800, fontSize: '1.05rem', color: isRed ? '#dc2626' : (displayAvg > 0 ? '#16a34a' : '#64748b') }}>
                                   {displayAvg > 0
-                                    ? ((sub.isConceptual || isConceptualSubject(sub.name)) ? (sub.conceptAverage || numberToConcept(displayAvg)) : roundGrade(displayAvg).toFixed(1))
+                                    ? ((sub.isConceptual || isConceptualSubject(sub.name))
+                                        ? (selectedSemester === 'all' ? (sub.conceptAverage || numberToConcept(displayAvg)) : numberToConcept(displayAvg))
+                                        : roundGrade(displayAvg).toFixed(1))
                                     : '-'}
                                 </td>
                                 <td style={{ padding: '0.8rem 1rem', textAlign: 'right' }}>

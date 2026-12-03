@@ -8,6 +8,15 @@ import multer from 'multer';
 import { query, isMysql, checkDbConnection } from '../config/db';
 import { authMiddleware, checkRoles, logAudit } from '../middleware/auth';
 import { sendPasswordResetEmail, sendTeacherWelcomeEmail, sendCourseBroadcastEmail, sendPhotocopyReadyEmail, sendUtpReturnedEmail } from '../utils/mailer';
+import {
+  normalizeGradeBackend,
+  roundGradeBackend,
+  calculateRawAverageBackend,
+  calculateAverageBackend,
+  calculateWeightedAverageBackend,
+  isFinalManualColumnBackend,
+  numberToConceptBackend
+} from '../utils/gradeCalculations';
 import mineducReportsRouter from './mineducReports';
 import curriculumPlansRouter from './curriculumPlans';
 import schedulesRouter from './schedules';
@@ -43,16 +52,7 @@ const getStorePath = () => {
   return p1;
 };
 
-/**
- * Regla de Aproximación Oficial MINEDUC (Decreto 67/2018):
- * Aproximación estándar a 1 decimal (half-up). Todo valor >= .05 sube a la décima superior.
- * El término +1e-9 previene el fallo nativo de punto flotante binario IEEE-754 en JS (ej. 6.85 -> 6.9).
- */
-const roundGradeBackend = (val: any): number => {
-  const num = Number(val);
-  if (val === null || val === undefined || isNaN(num) || num <= 0) return 0;
-  return Math.round((num + 1e-9) * 10) / 10;
-};
+// roundGradeBackend centralizado en ../utils/gradeCalculations (aritmética escalada exacta Decreto 67/2018).
 
 // Garantizar existencia de tablas dinámicas para notificaciones y recuperación de claves
 async function ensureTablesExist() {
@@ -4685,6 +4685,12 @@ function matchSubjectBackend(s1: any, s2: any): boolean {
       (n1.includes('historia') && n2.includes('historia')) ||
       (n1.includes('sociales') && n2.includes('sociales')) ||
       (n1.includes('ciencias') && n2.includes('ciencias') && !n1.includes('ciudadan') && !n2.includes('ciudadan')) ||
+      (n1.includes('matemat') && n2.includes('matemat')) ||
+      (n1.includes('arte') && n2.includes('arte')) ||
+      (n1.includes('music') && n2.includes('music')) ||
+      (n1.includes('tecnolog') && n2.includes('tecnolog')) ||
+      (n1.includes('orientac') && n2.includes('orientac')) ||
+      (n1.includes('relig') && n2.includes('relig')) ||
       (n1.includes('filosof') && n2.includes('filosof')) ||
       (n1.includes('ciudadan') && n2.includes('ciudadan')) ||
       (n1.includes('soldad') && n2.includes('soldad')) ||
@@ -4773,12 +4779,35 @@ router.get('/reports/acta-final', async (req: Request, res: Response) => {
       }
     } catch (_) {}
 
-    // Identificar asignaturas que tienen notas en este curso
-    const gradeSubjectsRes = await query(
-      `SELECT DISTINCT subject_name FROM grades WHERE (course_name = $1 OR course_name LIKE $2) AND academic_year = $3`,
-      [courseName, `%${courseName}%`, academicYear]
+    // 4. Notas del curso (incluyendo registros donde course_name o subject_name sean NULL usando join con grade_columns y subjects)
+    const studentIdsForActa = Array.from(new Set(
+      rawStudents.flatMap((st: any) => {
+        const cleanR = String(st.run || '').replace(/\./g, '').split('-')[0].replace(/[^0-9]/g, '');
+        return [String(st.id), cleanR ? `STU-${cleanR}` : ''].filter(Boolean);
+      })
+    ));
+    const gradesRes = await query(
+      `SELECT g.student_id,
+              COALESCE(sb.name, g.subject_name, '') AS effective_subject_name,
+              COALESCE(g.grade_value, g.score) AS effective_val,
+              COALESCE(gc.period, g.period, '') AS effective_period,
+              COALESCE(gc.title, g.evaluation_name, '') AS col_title,
+              COALESCE(gc.weighting, 0) AS col_weighting,
+              g.grade_column_id
+       FROM grades g
+       LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
+       LEFT JOIN subjects sb ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(sb.id AS TEXT)
+       WHERE (g.student_id = ANY($1) OR g.course_name = $2 OR g.course_name LIKE $3)
+         AND (g.academic_year = $4 OR gc.academic_year = $4 OR g.academic_year IS NULL)
+         AND COALESCE(g.grade_value, g.score) > 0`,
+      [studentIdsForActa, courseName, `%${courseName}%`, academicYear]
     );
-    const rawGradeSubs = gradeSubjectsRes.rows.map((r: any) => r.subject_name.trim());
+
+    const rawGradeSubs = Array.from(new Set(
+      (gradesRes.rows || [])
+        .map((r: any) => String(r.effective_subject_name || '').trim())
+        .filter(Boolean)
+    ));
 
     // Asignaturas activas (que tienen notas o docente asignado en este curso)
     const activeSubNames = new Set<string>();
@@ -4857,20 +4886,33 @@ router.get('/reports/acta-final', async (req: Request, res: Response) => {
       };
     });
 
-    // 4. Notas del curso (con semestre y columna)
-    const gradesRes = await query(
-      `SELECT student_id, subject_name, score, grade_value, period, grade_column_id
-       FROM grades
-       WHERE (course_name = $1 OR course_name LIKE $2) AND academic_year = $3`,
-      [courseName, `%${courseName}%`, academicYear]
-    );
-
-    // Agrupar calificaciones por alumno
+    // Agrupar calificaciones por alumno (incluyendo alias STU-<run>)
     const rawGradesByStudent: Record<string, any[]> = {};
     for (const g of gradesRes.rows) {
-      if (!rawGradesByStudent[g.student_id]) rawGradesByStudent[g.student_id] = [];
-      rawGradesByStudent[g.student_id].push(g);
+      const k = String(g.student_id || '');
+      if (!rawGradesByStudent[k]) rawGradesByStudent[k] = [];
+      rawGradesByStudent[k].push(g);
     }
+
+    const getActaSem = (g: any): 'sem1' | 'sem2' => {
+      const p = String(g.effective_period || '').trim().toLowerCase();
+      const cid = String(g.grade_column_id || '');
+      if (cid.includes('S2') || p.includes('2') || p.includes('segundo')) return 'sem2';
+      return 'sem1';
+    };
+
+    const computeSubjectSemesterForActa = (semRows: any[], isConceptual: boolean): number | null => {
+      if (!semRows || semRows.length === 0) return null;
+      const finalColItem = semRows.find(g => isFinalManualColumnBackend(g.col_title, g.grade_column_id));
+      const partials = semRows.filter(g => !isFinalManualColumnBackend(g.col_title, g.grade_column_id));
+      if (isConceptual && finalColItem) {
+        return normalizeGradeBackend(finalColItem.effective_val);
+      }
+      const items = partials.map(g => ({ value: g.effective_val, weight: g.col_weighting }));
+      const { rounded } = calculateWeightedAverageBackend(items);
+      if (rounded !== null) return rounded;
+      return finalColItem ? normalizeGradeBackend(finalColItem.effective_val) : null;
+    };
 
     // 5. Estadísticas y nómina de estudiantes
     let matInicialM = 0, matInicialF = 0;
@@ -4888,27 +4930,22 @@ router.get('/reports/acta-final', async (req: Request, res: Response) => {
         if (isM) retM++; else retF++;
       }
 
-      const stGradesList = rawGradesByStudent[st.id] || [];
+      const cleanStDigits = String(st.run || '').replace(/\./g, '').split('-')[0].replace(/[^0-9]/g, '');
+      const stGradesList = [
+        ...(rawGradesByStudent[String(st.id)] || []),
+        ...(cleanStDigits ? (rawGradesByStudent[`STU-${cleanStDigits}`] || []) : [])
+      ];
       const subjectGrades: Record<string, string> = {};
       const numericAverages: number[] = [];
 
       for (const col of subjectColumns) {
-        const matchingGrades = stGradesList.filter(g => matchSubjectBackend(g.subject_name, col.internalName));
-        const s1 = matchingGrades
-          .filter(g => !(g.period || '').includes('2') && !(g.grade_column_id && String(g.grade_column_id).includes('S2')))
-          .map(g => parseFloat(String(g.score || g.grade_value || '0').replace(',', '.')))
-          .filter(v => !isNaN(v) && v > 0);
-        const s2 = matchingGrades
-          .filter(g => (g.period || '').includes('2') || (g.grade_column_id && String(g.grade_column_id).includes('S2')))
-          .map(g => parseFloat(String(g.score || g.grade_value || '0').replace(',', '.')))
-          .filter(v => !isNaN(v) && v > 0);
-
-        const s1Avg = s1.length > 0 ? roundGradeBackend(s1.reduce((a, b) => a + b, 0) / s1.length) : null;
-        const s2Avg = s2.length > 0 ? roundGradeBackend(s2.reduce((a, b) => a + b, 0) / s2.length) : null;
+        const matchingGrades = stGradesList.filter(g => matchSubjectBackend(g.effective_subject_name, col.internalName));
+        const s1Avg = computeSubjectSemesterForActa(matchingGrades.filter(g => getActaSem(g) === 'sem1'), false);
+        const s2Avg = computeSubjectSemesterForActa(matchingGrades.filter(g => getActaSem(g) === 'sem2'), false);
 
         let annual: number | null = null;
         if (s1Avg !== null && s2Avg !== null) {
-          annual = roundGradeBackend((s1Avg + s2Avg) / 2);
+          annual = calculateAverageBackend([s1Avg, s2Avg]);
         } else if (s1Avg !== null) {
           annual = s1Avg;
         } else if (s2Avg !== null) {
@@ -4923,43 +4960,29 @@ router.get('/reports/acta-final', async (req: Request, res: Response) => {
         }
       }
 
-      let reliGrade = '-';
-      if (religionSubject && !isRet) {
-        const matchingReligion = stGradesList.filter(g => matchSubjectBackend(g.subject_name, religionSubject));
-        const s1 = matchingReligion
-          .filter(g => !(g.period || '').includes('2') && !(g.grade_column_id && String(g.grade_column_id).includes('S2')))
-          .map(g => parseFloat(String(g.score || g.grade_value || '0').replace(',', '.')))
-          .filter(v => !isNaN(v) && v > 0);
-        const s2 = matchingReligion
-          .filter(g => (g.period || '').includes('2') || (g.grade_column_id && String(g.grade_column_id).includes('S2')))
-          .map(g => parseFloat(String(g.score || g.grade_value || '0').replace(',', '.')))
-          .filter(v => !isNaN(v) && v > 0);
+      const computeConceptualForActa = (subjName: string | null, defaultWhenEmpty: string): string => {
+        if (!subjName || isRet) return '-';
+        const matchingConceptual = stGradesList.filter(g => matchSubjectBackend(g.effective_subject_name, subjName));
+        if (matchingConceptual.length === 0) return defaultWhenEmpty;
+        const s1Avg = computeSubjectSemesterForActa(matchingConceptual.filter(g => getActaSem(g) === 'sem1'), true);
+        const s2Avg = computeSubjectSemesterForActa(matchingConceptual.filter(g => getActaSem(g) === 'sem2'), true);
+        const avg = (s1Avg !== null && s2Avg !== null)
+          ? calculateAverageBackend([s1Avg, s2Avg])
+          : (s1Avg !== null ? s1Avg : s2Avg);
+        return avg !== null ? numberToConceptBackend(avg) : defaultWhenEmpty;
+      };
 
-        const s1Avg = s1.length > 0 ? s1.reduce((a, b) => a + b, 0) / s1.length : null;
-        const s2Avg = s2.length > 0 ? s2.reduce((a, b) => a + b, 0) / s2.length : null;
-        let avg: number | null = null;
-        if (s1Avg !== null && s2Avg !== null) avg = (s1Avg + s2Avg) / 2;
-        else if (s1Avg !== null) avg = s1Avg;
-        else if (s2Avg !== null) avg = s2Avg;
-
-        if (avg !== null) {
-          if (avg >= 6.0) reliGrade = 'MB';
-          else if (avg >= 5.0) reliGrade = 'B';
-          else if (avg >= 4.0) reliGrade = 'S';
-          else reliGrade = 'I';
-        } else {
-          reliGrade = 'MB';
-        }
-      }
-
-      const orieGrade = '-';
+      const reliGrade = computeConceptualForActa(religionSubject, '-');
+      const orieGrade = computeConceptualForActa(orientationSubject, '-');
 
       let generalAvgStr = '-';
       let generalAvgNum = 0;
       if (!isRet && numericAverages.length > 0) {
-        const total = numericAverages.reduce((acc, v) => acc + v, 0);
-        generalAvgNum = roundGradeBackend(total / numericAverages.length);
-        generalAvgStr = generalAvgNum.toFixed(1).replace('.', ',');
+        const calcGeneral = calculateAverageBackend(numericAverages);
+        if (calcGeneral !== null) {
+          generalAvgNum = calcGeneral;
+          generalAvgStr = generalAvgNum.toFixed(1).replace('.', ',');
+        }
       }
 
       let attVal = parseFloat(st.attendance_percentage || '0');
@@ -5394,11 +5417,16 @@ router.get('/grade-columns', authMiddleware, async (req: Request, res: Response)
       parseInt(String(academicYear || 2026), 10)
     ];
     if (period && period !== 'Anual' && period !== 'Todos' && period !== 'all') {
-      sql += ' AND (gc.period = $' + (params.length + 1) + ' OR gc.period IS NULL)';
+      const wantSem2 = String(period).includes('2') || String(period).toLowerCase().includes('segundo');
+      if (wantSem2) {
+        sql += ` AND (gc.period = $${params.length + 1} OR (gc.period = 'Anual' AND gc.id LIKE '%-S2-%'))`;
+      } else {
+        sql += ` AND (gc.period = $${params.length + 1} OR (gc.period IS NULL AND gc.id NOT LIKE '%-S2-%') OR (gc.period = 'Anual' AND gc.id NOT LIKE '%-S2-%'))`;
+      }
       params.push(String(period));
       sql += ' ORDER BY gc.position ASC, gc.id ASC';
     } else {
-      sql += ` ORDER BY CASE WHEN gc.period = '2do Semestre' THEN 2 ELSE 1 END ASC, gc.position ASC, gc.id ASC`;
+      sql += ` ORDER BY CASE WHEN gc.period = '2do Semestre' OR gc.id LIKE '%-S2-%' THEN 2 ELSE 1 END ASC, gc.position ASC, gc.id ASC`;
     }
     const result = await query(sql, params);
     res.json(result.rows);
@@ -5411,7 +5439,8 @@ router.post('/grade-columns', authMiddleware, checkRoles(['Admin', 'Docente']), 
   const { levelId, subjectId, courseName, subjectName, academicYear, title, weighting, position, is_cumulative, period } = req.body;
   try {
     const ctx = await resolveGradeContext(levelId, subjectId, courseName, subjectName);
-    const periodClean = String(period || '1er Semestre').trim();
+    const rawPeriod = String(period || '1er Semestre').trim();
+    const periodClean = (rawPeriod === 'Anual' || rawPeriod === 'Todos' || rawPeriod === 'all') ? '1er Semestre' : rawPeriod;
     const periodCode = periodClean.includes('2') ? 'S2' : 'S1';
     const colId = `COL-${ctx.canonicalLevelId}-${ctx.canonicalSubjectId}-${periodCode}-${Date.now()}`;
 
@@ -5458,12 +5487,16 @@ router.post('/grade-columns', authMiddleware, checkRoles(['Admin', 'Docente']), 
 router.get('/grades/overview', authMiddleware, async (req: Request, res: Response) => {
   try {
     const result = await query(
-      `SELECT l.name as level_name, s.name as subject_name, ROUND(AVG(g.grade_value), 1) as promedio_general,
-              SUM(CASE WHEN g.grade_value >= 4.0 THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(g.grade_value), 0) as porcentaje_aprobacion
+      `SELECT l.name as level_name, s.name as subject_name,
+              ROUND(AVG(COALESCE(g.grade_value, g.score)::numeric), 1) as promedio_general,
+              SUM(CASE WHEN COALESCE(g.grade_value, g.score) >= 4.0 THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(COALESCE(g.grade_value, g.score)), 0) as porcentaje_aprobacion
        FROM grades g
-       JOIN grade_columns gc ON g.grade_column_id = gc.id
-       JOIN levels l ON CAST(gc.level_id AS TEXT) = CAST(l.id AS TEXT)
-       JOIN subjects s ON CAST(gc.subject_id AS TEXT) = CAST(s.id AS TEXT)
+       LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
+       JOIN levels l ON CAST(COALESCE(gc.level_id, g.level_id) AS TEXT) = CAST(l.id AS TEXT)
+       JOIN subjects s ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(s.id AS TEXT)
+       WHERE COALESCE(g.grade_value, g.score) > 0
+         AND LOWER(COALESCE(gc.title, '')) NOT IN ('promedio', 'promedio final', 'prom', 'prom.', 'promedio semestral', 'promedio anual')
+         AND COALESCE(gc.id, '') NOT LIKE '%FINAL%'
        GROUP BY l.name, s.name`
     );
 
@@ -5471,17 +5504,24 @@ router.get('/grades/overview', authMiddleware, async (req: Request, res: Respons
     try {
       const riskRes = await query(`
         SELECT s.id, s.run, s.full_name, s.desc_grado as level_name,
-               ROUND(AVG(g.grade_value), 1) as promedio,
-               SUM(CASE WHEN g.grade_value < 4.0 THEN 1 ELSE 0 END) as asignaturas_reprobadas,
+               ROUND(AVG(COALESCE(g.grade_value, g.score)::numeric), 1) as promedio,
+               SUM(CASE WHEN COALESCE(g.grade_value, g.score) < 4.0 THEN 1 ELSE 0 END) as asignaturas_reprobadas,
                CASE
-                 WHEN AVG(g.grade_value) < 3.5 THEN 'Riesgo Crítico'
-                 WHEN AVG(g.grade_value) < 4.0 THEN 'Riesgo Medio'
+                 WHEN AVG(COALESCE(g.grade_value, g.score)::numeric) < 3.5 THEN 'Riesgo Crítico'
+                 WHEN AVG(COALESCE(g.grade_value, g.score)::numeric) < 4.0 THEN 'Riesgo Medio'
                  ELSE 'En Seguimiento'
                END as estado
         FROM students s
         JOIN grades g ON s.id = g.student_id
+        LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
+        LEFT JOIN subjects subj ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(subj.id AS TEXT)
+        WHERE COALESCE(g.grade_value, g.score) > 0
+          AND LOWER(COALESCE(subj.name, g.subject_name, '')) NOT LIKE '%religion%'
+          AND LOWER(COALESCE(subj.name, g.subject_name, '')) NOT LIKE '%orientaci%'
+          AND LOWER(COALESCE(gc.title, '')) NOT IN ('promedio', 'promedio final', 'prom', 'prom.', 'promedio semestral', 'promedio anual')
+          AND COALESCE(gc.id, '') NOT LIKE '%FINAL%'
         GROUP BY s.id, s.run, s.full_name, s.desc_grado
-        HAVING AVG(g.grade_value) < 4.0
+        HAVING AVG(COALESCE(g.grade_value, g.score)::numeric) < 4.0
         ORDER BY promedio ASC
         LIMIT 15
       `);
@@ -5607,14 +5647,7 @@ const isConceptualSubjectHelper = (name: string): boolean => {
   return norm.includes('religion') || norm.includes('orientacion');
 };
 
-const numberToConceptHelper = (val: number | string): string => {
-  const num = typeof val === 'number' ? val : parseFloat(String(val));
-  if (isNaN(num) || num <= 0) return '-';
-  if (num >= 6.0) return 'MB';
-  if (num >= 5.0) return 'B';
-  if (num >= 4.0) return 'S';
-  return 'I';
-};
+const numberToConceptHelper = (val: number | string): string => numberToConceptBackend(val);
 
 const conceptToNumberHelper = (concept: string): number => {
   const c = (concept || '').toUpperCase().trim();
@@ -5653,10 +5686,12 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
       query("SELECT config_value FROM system_settings WHERE (id = 'SET-COURSE-SUBJ-ORDER' OR config_key = 'course_subject_orders') AND config_value != '{}' AND length(config_value) > 2 ORDER BY length(config_value) DESC LIMIT 1").catch(() => ({ rows: [] })),
       query(
         `SELECT g.*, 
+                COALESCE(g.grade_value, g.score) as effective_grade_value,
                 COALESCE(CAST(gc.subject_id AS TEXT), CAST(g.subject_id AS TEXT), '1') as subject_id, 
                 COALESCE(gc.title, g.evaluation_name, 'Nota') as col_title, 
                 COALESCE(gc.period, g.period, '1er Semestre') as effective_period,
                 COALESCE(gc.position, 1) as col_position,
+                COALESCE(gc.weighting, 0) as col_weighting,
                 COALESCE(s.name, g.subject_name, '') as subject_name
          FROM grades g
          LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
@@ -5672,6 +5707,16 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
 
     const allDbStudents = allStudentsRes.rows;
     const allDbCourses = coursesRes?.rows || [];
+
+    // Helper para identificar semestre de cada nota (consistente entre 1er Semestre, 2do Semestre y Anual)
+    const getGradeSem = (g: any): 'sem1' | 'sem2' => {
+      const p = (g.effective_period || g.period || '').trim().toLowerCase();
+      const colId = String(g.grade_column_id || '');
+      if (colId.includes('S2') || p.includes('2') || p.includes('segundo')) {
+        return 'sem2';
+      }
+      return 'sem1';
+    };
 
     // Resolver profesor jefe asignado del curso
     const matchedCourseObj = allDbCourses.find((c: any) => {
@@ -5715,11 +5760,15 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
         gradesRows = gradesRes.rows.filter((g: any) => studentIdSet.has(g.student_id));
       }
 
-      // Filtrar por período si no es 'Anual'
+      // Filtrar por período si no es 'Anual' (consistente con getGradeSem para columnas legacy 'Anual')
       if (selectedPeriod && selectedPeriod !== 'Anual') {
+        const wantSem2 = selectedPeriod.includes('2') || selectedPeriod.toLowerCase().includes('segundo');
         gradesRows = gradesRows.filter((g: any) => {
-          const p = g.effective_period || g.period || (g.grade_column_id?.includes('S2') ? '2do Semestre' : '1er Semestre');
-          return p === selectedPeriod;
+          const p = String(g.effective_period || g.period || '').trim();
+          if (!p || p.toLowerCase() === 'anual' || p.toLowerCase() === 'todos') {
+            return wantSem2 ? getGradeSem(g) === 'sem2' : getGradeSem(g) === 'sem1';
+          }
+          return wantSem2 ? (p.includes('2') || p.toLowerCase().includes('segundo')) : !p.includes('2') && !p.toLowerCase().includes('segundo');
         });
       }
     }
@@ -5839,31 +5888,16 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
     // 4. Mapeo de notas y cálculo de estadísticas reales
     let totalAzules = 0;
     let totalRojas = 0;
-    let sumGradedValues = 0;
-    let countGradedValues = 0;
-
-    // Helper para identificar semestre de cada nota
-    const getGradeSem = (g: any): 'sem1' | 'sem2' => {
-      const p = (g.effective_period || g.period || '').trim().toLowerCase();
-      if (p.includes('2') || p.includes('segundo') || (g.grade_column_id && String(g.grade_column_id).includes('S2'))) {
-        return 'sem2';
-      }
-      return 'sem1';
-    };
+    const allGradedValues: number[] = [];
 
     // Estructura por alumno
     const mappedStudents = dbStudents.map((st, idx) => {
       const studentGrades = gradesRows.filter(g => g.student_id === st.id);
       let stAzules = 0;
       let stRojas = 0;
-      let stSum = 0;
-      let stCount = 0;
-      let stSem1Sum = 0;
-      let stSem1Count = 0;
-      let stSem2Sum = 0;
-      let stSem2Count = 0;
-      let stAnnualSum = 0;
-      let stAnnualCount = 0;
+      const stSem1Avgs: number[] = [];
+      const stSem2Avgs: number[] = [];
+      const stAnnualAvgs: number[] = [];
       const subjectGrades: Record<string, any> = {};
       const alerts: { subject: string; grade: number; concept?: string }[] = [];
 
@@ -5887,35 +5921,32 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
               grades: [] as any[],
               average: '-',
               numericAverage: null as number | null,
+              rawAverage: null as number | null,
               n1: '-', n2: '-', n3: '-', n4: '-', n5: '-', n6: '-', n7: '-', n8: '-', n9: '-', n10: '-'
             };
           }
-          let sum = 0;
           let manualConcept = '';
 
-          // Separar columna de promedio final manual (si existe) de las evaluaciones parciales
-          const finalColItem = semesterGrades.find(g => {
-            const colTitleNorm = (g.col_title || g.evaluation_name || '').toLowerCase();
-            return colTitleNorm.includes('promedio') || (g.grade_column_id && String(g.grade_column_id).includes('FINAL'));
-          });
+          // Separar exclusivamente la columna de promedio final manual ("Promedio" o ID "FINAL") de las evaluaciones parciales
+          const finalColItem = semesterGrades.find(g => isFinalManualColumnBackend(g.col_title || g.evaluation_name, g.grade_column_id));
           if (isConceptual && finalColItem) {
-            manualConcept = numberToConceptHelper(parseFloat(finalColItem.grade_value));
+            const fcVal = normalizeGradeBackend(finalColItem.effective_grade_value ?? finalColItem.grade_value ?? finalColItem.score);
+            if (fcVal !== null) manualConcept = numberToConceptBackend(fcVal);
           }
 
-          const partialGrades = semesterGrades.filter(g => {
-            const colTitleNorm = (g.col_title || g.evaluation_name || '').toLowerCase();
-            const isFinalCol = colTitleNorm.includes('promedio') || (g.grade_column_id && String(g.grade_column_id).includes('FINAL'));
-            return !isFinalCol;
-          });
+          const partialGrades = semesterGrades.filter(g => !isFinalManualColumnBackend(g.col_title || g.evaluation_name, g.grade_column_id));
 
-          const details = partialGrades.map((g, gIdx) => {
-            const val = parseFloat(g.grade_value);
-            sum += val;
-            return {
+          const details: { label: string; value: number; weight: number; concept?: string }[] = [];
+          partialGrades.forEach((g, gIdx) => {
+            const val = normalizeGradeBackend(g.effective_grade_value ?? g.grade_value ?? g.score);
+            if (val === null) return;
+            const roundedVal = roundGradeBackend(val);
+            details.push({
               label: g.col_title || `Nota ${gIdx + 1}`,
-              value: val,
-              concept: isConceptual ? numberToConceptHelper(val) : undefined
-            };
+              value: roundedVal,
+              weight: Number(g.col_weighting || 0),
+              concept: isConceptual ? numberToConceptBackend(roundedVal) : undefined
+            });
           });
 
           const nVals: Record<string, any> = {};
@@ -5923,30 +5954,39 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
             nVals[`n${i}`] = details[i - 1] ? (isConceptual ? details[i - 1].concept : details[i - 1].value) : '-';
           }
 
+          const weightedRes = calculateWeightedAverageBackend(details.map(d => ({ value: d.value, weight: d.weight })));
+          const fallbackVal = finalColItem ? normalizeGradeBackend(finalColItem.effective_grade_value ?? finalColItem.grade_value ?? finalColItem.score) : null;
+
           if (isConceptual) {
             let finalConcept = '-';
             let numAvg: number | null = null;
+            let rawAvg: number | null = null;
             if (manualConcept && manualConcept !== '-') {
               finalConcept = manualConcept;
               numAvg = conceptToNumberHelper(manualConcept);
+              rawAvg = numAvg;
             } else {
-              const avgNum = details.length > 0 ? (sum / details.length) : (finalColItem ? parseFloat(finalColItem.grade_value) : 0);
-              finalConcept = numberToConceptHelper(avgNum);
-              numAvg = roundGradeBackend(avgNum);
+              const effRaw = weightedRes.raw !== null ? weightedRes.raw : fallbackVal;
+              const effRounded = weightedRes.rounded !== null ? weightedRes.rounded : (fallbackVal !== null ? roundGradeBackend(fallbackVal) : null);
+              finalConcept = effRaw !== null ? numberToConceptBackend(effRaw) : '-';
+              numAvg = effRounded;
+              rawAvg = effRaw;
             }
             return {
               grades: details,
               average: finalConcept,
               numericAverage: numAvg,
+              rawAverage: rawAvg,
               ...nVals
             };
           } else {
-            const evalCount = details.length;
-            const avg = evalCount > 0 ? roundGradeBackend(sum / evalCount) : (finalColItem ? roundGradeBackend(parseFloat(finalColItem.grade_value)) : null);
+            const avg = weightedRes.rounded !== null ? weightedRes.rounded : (fallbackVal !== null ? roundGradeBackend(fallbackVal) : null);
+            const rawAvg = weightedRes.raw !== null ? weightedRes.raw : fallbackVal;
             return {
               grades: details,
               average: avg !== null ? avg : '-',
               numericAverage: avg,
+              rawAverage: rawAvg,
               ...nVals
             };
           }
@@ -5956,12 +5996,13 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
         const sem2Data = buildSemesterBreakdown(sem2SbGrades);
 
         let annualAvg: number | string = '-';
+        let rawAnnualAvg: number | null = null;
         let annualConcept: string = '-';
 
         if (isConceptual) {
           if (sem1Data.numericAverage !== null && sem2Data.numericAverage !== null) {
-            const cNum = (sem1Data.numericAverage + sem2Data.numericAverage) / 2;
-            annualConcept = numberToConceptHelper(cNum);
+            const cNum = calculateAverageBackend([sem1Data.numericAverage, sem2Data.numericAverage]);
+            annualConcept = numberToConceptBackend(cNum);
           } else if (sem1Data.numericAverage !== null) {
             annualConcept = String(sem1Data.average);
           } else if (sem2Data.numericAverage !== null) {
@@ -5970,23 +6011,23 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
           annualAvg = annualConcept;
         } else {
           if (sem1Data.numericAverage !== null && sem2Data.numericAverage !== null) {
-            annualAvg = roundGradeBackend((sem1Data.numericAverage + sem2Data.numericAverage) / 2);
+            rawAnnualAvg = calculateRawAverageBackend([sem1Data.numericAverage, sem2Data.numericAverage]);
+            annualAvg = calculateAverageBackend([sem1Data.numericAverage, sem2Data.numericAverage]) ?? '-';
           } else if (sem1Data.numericAverage !== null) {
+            rawAnnualAvg = sem1Data.rawAverage ?? sem1Data.numericAverage;
             annualAvg = sem1Data.numericAverage;
           } else if (sem2Data.numericAverage !== null) {
+            rawAnnualAvg = sem2Data.rawAverage ?? sem2Data.numericAverage;
             annualAvg = sem2Data.numericAverage;
           }
           if (annualAvg !== '-' && typeof annualAvg === 'number') {
-            stAnnualSum += annualAvg;
-            stAnnualCount++;
+            stAnnualAvgs.push(annualAvg);
           }
           if (sem1Data.numericAverage !== null) {
-            stSem1Sum += sem1Data.numericAverage;
-            stSem1Count++;
+            stSem1Avgs.push(sem1Data.numericAverage);
           }
           if (sem2Data.numericAverage !== null) {
-            stSem2Sum += sem2Data.numericAverage;
-            stSem2Count++;
+            stSem2Avgs.push(sem2Data.numericAverage);
           }
         }
 
@@ -5999,64 +6040,58 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
 
         // Contabilizar evaluaciones del período para estadísticas del alumno
         periodRelevantGrades.forEach(g => {
-          const colTitleNorm = (g.col_title || g.evaluation_name || '').toLowerCase();
-          const isFinalCol = colTitleNorm.includes('promedio') || (g.grade_column_id && String(g.grade_column_id).includes('FINAL'));
-          if (isFinalCol) return; // No contar columna final manual de promedio en el desglose parcial
+          if (isFinalManualColumnBackend(g.col_title || g.evaluation_name, g.grade_column_id)) return;
 
-          const val = parseFloat(g.grade_value);
-          if (!isNaN(val)) {
+          const val = normalizeGradeBackend(g.effective_grade_value ?? g.grade_value ?? g.score);
+          if (val !== null) {
+            const roundedVal = roundGradeBackend(val);
             if (!isConceptual) {
-              stSum += val;
-              stCount++;
-              sumGradedValues += val;
-              countGradedValues++;
-              if (val >= 4.0) {
-                stAzules++;
-                totalAzules++;
-              } else {
-                stRojas++;
-                totalRojas++;
-              }
+              allGradedValues.push(roundedVal);
+            }
+            if (roundedVal >= 4.0) {
+              stAzules++;
+              totalAzules++;
             } else {
-              // Asignatura conceptual (Religión / Orientación)
-              if (val >= 4.0) {
-                stAzules++;
-                totalAzules++;
-              } else {
-                stRojas++;
-                totalRojas++;
-              }
+              stRojas++;
+              totalRojas++;
             }
           }
         });
 
         // Determinar promedio y estado según el período seleccionado (Decreto 67)
         let currentPeriodAvg: number | string = '-';
+        let currentPeriodRawAvg: number | null = null;
         let currentPeriodStatus = 'SIN NOTAS';
 
         if (selectedPeriod === '1er Semestre' || selectedPeriod === 'Semestre 1') {
           if (isConceptual) {
             currentPeriodAvg = sem1Data.average;
+            currentPeriodRawAvg = sem1Data.rawAverage;
             currentPeriodStatus = sem1Data.average === '-' ? 'SIN NOTAS' : (sem1Data.average === 'I' ? 'REPROBADO' : 'APROBADO');
           } else {
             currentPeriodAvg = sem1Data.numericAverage !== null ? sem1Data.numericAverage : '-';
+            currentPeriodRawAvg = sem1Data.rawAverage;
             currentPeriodStatus = sem1Data.numericAverage !== null ? (sem1Data.numericAverage >= 4.0 ? 'APROBADO' : 'REPROBADO') : 'SIN NOTAS';
           }
         } else if (selectedPeriod === '2do Semestre' || selectedPeriod === 'Semestre 2') {
           if (isConceptual) {
             currentPeriodAvg = sem2Data.average;
+            currentPeriodRawAvg = sem2Data.rawAverage;
             currentPeriodStatus = sem2Data.average === '-' ? 'SIN NOTAS' : (sem2Data.average === 'I' ? 'REPROBADO' : 'APROBADO');
           } else {
             currentPeriodAvg = sem2Data.numericAverage !== null ? sem2Data.numericAverage : '-';
+            currentPeriodRawAvg = sem2Data.rawAverage;
             currentPeriodStatus = sem2Data.numericAverage !== null ? (sem2Data.numericAverage >= 4.0 ? 'APROBADO' : 'REPROBADO') : 'SIN NOTAS';
           }
         } else {
           // Anual: promedio ponderado oficial entre semestres (Sem1 + Sem2)/2
           if (isConceptual) {
             currentPeriodAvg = annualAvg;
+            currentPeriodRawAvg = rawAnnualAvg;
             currentPeriodStatus = annualAvg === '-' ? 'SIN NOTAS' : (annualAvg === 'I' ? 'REPROBADO' : 'APROBADO');
           } else {
             currentPeriodAvg = annualAvg;
+            currentPeriodRawAvg = rawAnnualAvg;
             currentPeriodStatus = typeof annualAvg === 'number' ? (annualAvg >= 4.0 ? 'APROBADO' : 'REPROBADO') : 'SIN NOTAS';
           }
         }
@@ -6071,21 +6106,26 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
           subjectName: sb.name,
           isConceptual,
           average: currentPeriodAvg,
+          rawAverage: currentPeriodRawAvg,
           annualAverage: annualAvg,
+          rawAnnualAverage: rawAnnualAvg,
           numericAverage: typeof currentPeriodAvg === 'number' ? currentPeriodAvg : null,
           status: currentPeriodStatus,
           grades: (selectedPeriod === '1er Semestre' || selectedPeriod === 'Semestre 1')
             ? sem1Data.grades
             : (selectedPeriod === '2do Semestre' || selectedPeriod === 'Semestre 2')
               ? sem2Data.grades
-              : sbGrades.filter(g => {
-                  const colTitleNorm = (g.col_title || g.evaluation_name || '').toLowerCase();
-                  return !colTitleNorm.includes('promedio') && !(g.grade_column_id && String(g.grade_column_id).includes('FINAL'));
-                }).map(g => ({
-                  label: g.col_title || 'Nota',
-                  value: parseFloat(g.grade_value),
-                  concept: isConceptual ? numberToConceptHelper(parseFloat(g.grade_value)) : undefined
-                })),
+              : sbGrades
+                  .filter(g => !isFinalManualColumnBackend(g.col_title || g.evaluation_name, g.grade_column_id))
+                  .map(g => {
+                    const gVal = roundGradeBackend(normalizeGradeBackend(g.effective_grade_value ?? g.grade_value ?? g.score));
+                    return {
+                      label: g.col_title || 'Nota',
+                      value: gVal,
+                      concept: isConceptual ? numberToConceptBackend(gVal) : undefined
+                    };
+                  })
+                  .filter(g => g.value > 0),
           sem1: sem1Data,
           sem2: sem2Data
         };
@@ -6093,17 +6133,25 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
 
       // Promedios generales del alumno estrictamente calculados según Decreto 67:
       // Media aritmética de los promedios finales redondeados de cada asignatura no conceptual
-      const stSem1Average = stSem1Count > 0 ? roundGradeBackend(stSem1Sum / stSem1Count) : '-';
-      const stSem2Average = stSem2Count > 0 ? roundGradeBackend(stSem2Sum / stSem2Count) : '-';
-      const stAnnualAverage = stAnnualCount > 0 ? roundGradeBackend(stAnnualSum / stAnnualCount) : (stSem1Average !== '-' ? stSem1Average : '-');
+      const stSem1Raw = calculateRawAverageBackend(stSem1Avgs);
+      const stSem2Raw = calculateRawAverageBackend(stSem2Avgs);
+      const stAnnualRaw = calculateRawAverageBackend(stAnnualAvgs) ?? stSem1Raw;
+
+      const stSem1Average = calculateAverageBackend(stSem1Avgs) ?? '-';
+      const stSem2Average = calculateAverageBackend(stSem2Avgs) ?? '-';
+      const stAnnualAverage = calculateAverageBackend(stAnnualAvgs) ?? (stSem1Average !== '-' ? stSem1Average : '-');
 
       let effectivePromedioGeneral: number = 0;
+      let effectiveRawPromedioGeneral: number | null = null;
       if (selectedPeriod === '1er Semestre' || selectedPeriod === 'Semestre 1') {
         effectivePromedioGeneral = stSem1Average !== '-' ? Number(stSem1Average) : 0;
+        effectiveRawPromedioGeneral = stSem1Raw;
       } else if (selectedPeriod === '2do Semestre' || selectedPeriod === 'Semestre 2') {
         effectivePromedioGeneral = stSem2Average !== '-' ? Number(stSem2Average) : 0;
+        effectiveRawPromedioGeneral = stSem2Raw;
       } else {
         effectivePromedioGeneral = stAnnualAverage !== '-' ? Number(stAnnualAverage) : (stSem1Average !== '-' ? Number(stSem1Average) : 0);
+        effectiveRawPromedioGeneral = stAnnualRaw;
       }
 
       const studentHomeroom = st.profesor_jefe && st.profesor_jefe !== 'Sin Asignar' ? st.profesor_jefe : courseHomeroomTeacher;
@@ -6117,8 +6165,11 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
         azules: stAzules,
         rojas: stRojas,
         promedioGeneral: effectivePromedioGeneral,
+        rawPromedioGeneral: effectiveRawPromedioGeneral,
         promedioSem1: stSem1Average,
+        rawPromedioSem1: stSem1Raw,
         promedioSem2: stSem2Average,
+        rawPromedioSem2: stSem2Raw,
         homeroomTeacher: studentHomeroom,
         profesor_jefe: studentHomeroom,
         alerts,
@@ -6177,16 +6228,27 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
         .filter(sg => sg && sg.status !== 'SIN NOTAS');
 
       let courseAvg = 0;
+      let rawCourseAvg: number | null = null;
       let conceptAvg: string | undefined = undefined;
 
       if (isConceptual) {
-        const validConcepts = studentSubAvgs.map(sg => sg.average).filter(v => v && v !== '-');
-        conceptAvg = validConcepts.length > 0 ? String(validConcepts[0]) : '-';
+        const validNums = studentSubAvgs
+          .map(sg => sg.numericAverage)
+          .filter((v): v is number => typeof v === 'number' && !isNaN(v) && v > 0);
+        if (validNums.length > 0) {
+          rawCourseAvg = calculateRawAverageBackend(validNums);
+          const avgNum = calculateAverageBackend(validNums);
+          conceptAvg = avgNum !== null ? numberToConceptBackend(avgNum) : '-';
+        } else {
+          const validConcepts = studentSubAvgs.map(sg => sg.average).filter(v => v && v !== '-');
+          conceptAvg = validConcepts.length > 0 ? String(validConcepts[0]) : '-';
+        }
       } else {
         const validNums = studentSubAvgs
-          .map(sg => typeof sg.average === 'number' ? sg.average : parseFloat(String(sg.average).replace(',', '.')))
-          .filter(v => !isNaN(v) && v > 0);
-        courseAvg = validNums.length > 0 ? roundGradeBackend(validNums.reduce((a, b) => a + b, 0) / validNums.length) : 0;
+          .map(sg => typeof sg.average === 'number' ? sg.average : normalizeGradeBackend(sg.average))
+          .filter((v): v is number => v !== null && v > 0);
+        rawCourseAvg = calculateRawAverageBackend(validNums);
+        courseAvg = calculateAverageBackend(validNums) ?? 0;
       }
 
       // Docente asignado real (incluyendo equivalentes)
@@ -6216,7 +6278,11 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
         const matchSub = eq.ids.includes(String(gc.subject_id)) ||
           (gc.subject_name && eq.normNames.has(normalizeSubjectOrCourseKey(gc.subject_name)));
         const matchLvl = isAllCourses ? true : courseLevelIds.has(String(gc.level_id));
-        const matchPeriod = (!selectedPeriod || selectedPeriod === 'Anual') ? true : (!gc.period || gc.period === selectedPeriod);
+        const matchPeriod = (!selectedPeriod || selectedPeriod === 'Anual')
+          ? true
+          : (selectedPeriod.includes('2')
+              ? (gc.period === selectedPeriod || (gc.period === 'Anual' && String(gc.id || '').includes('S2')))
+              : (!gc.period || gc.period === selectedPeriod || (gc.period === 'Anual' && !String(gc.id || '').includes('S2'))));
         return matchSub && matchLvl && matchPeriod;
       });
 
@@ -6249,6 +6315,7 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
         maxCount: maxExpectedNotes,
         percentage: maxExpectedNotes > 0 ? Math.min(100, Math.round((regCount / maxExpectedNotes) * 100)) : 0,
         courseAverage: courseAvg,
+        rawCourseAverage: rawCourseAvg,
         isConceptual,
         conceptAverage: conceptAvg
       };
@@ -6256,9 +6323,10 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
 
     const totalCalificaciones = totalAzules + totalRojas;
     const activeMappedStudents = mappedStudents.filter(st => !retiredStudents.some(r => String(r.id) === String(st.id)) && st.promedioGeneral > 0);
+    const rawPromedioCursoGeneral = calculateRawAverageBackend(activeMappedStudents.map(s => s.promedioGeneral));
     const promedioCursoGeneral = activeMappedStudents.length > 0
-      ? roundGradeBackend(activeMappedStudents.reduce((sum, s) => sum + s.promedioGeneral, 0) / activeMappedStudents.length)
-      : (countGradedValues > 0 ? roundGradeBackend(sumGradedValues / countGradedValues) : 0);
+      ? (calculateAverageBackend(activeMappedStudents.map(s => s.promedioGeneral)) ?? 0)
+      : (calculateAverageBackend(allGradedValues) ?? 0);
     const alumnosRiesgoCount = mappedStudents.filter(st => st.promedioGeneral > 0 && (st.promedioGeneral < 4.0 || st.rojas > 0)).length;
     const alumnosBajoCuatroCount = mappedStudents.filter(st => st.promedioGeneral > 0 && st.promedioGeneral < 4.0).length;
 
@@ -6267,6 +6335,7 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
       homeroomTeacher: courseHomeroomTeacher,
       profesorJefe: courseHomeroomTeacher,
       promedioCurso: promedioCursoGeneral,
+      rawPromedioCurso: rawPromedioCursoGeneral,
       alumnosRegistrados: dbStudents.length,
       alumnosActivos: activeStudents.length,
       alumnosRetirados: retiredStudents.length,
@@ -6293,54 +6362,145 @@ router.get('/grades/averages-summary', authMiddleware, async (req: Request, res:
   try {
     let sql = `
       SELECT 
-        COALESCE(l.name, g.course_name) as course_name,
-        COALESCE(s.name, g.subject_name) as subject_name,
+        g.student_id,
+        g.grade_column_id,
+        COALESCE(g.grade_value, g.score) as effective_val,
+        COALESCE(gc.title, g.evaluation_name, '') as col_title,
+        COALESCE(gc.period, g.period, '') as effective_period,
+        COALESCE(gc.weighting, 0) as col_weighting,
+        COALESCE(l.name, g.course_name, st.desc_grado, 'Curso') as course_name,
+        COALESCE(s.name, g.subject_name, 'Asignatura') as subject_name,
         COALESCE(CAST(gc.level_id AS TEXT), CAST(g.level_id AS TEXT)) as level_id,
         COALESCE(CAST(gc.subject_id AS TEXT), CAST(g.subject_id AS TEXT)) as subject_id,
-        ROUND(AVG(CASE WHEN g.period = '1er Semestre' OR gc.period = '1er Semestre' THEN g.score END), 1) as avg_s1,
-        ROUND(AVG(CASE WHEN g.period = '2do Semestre' OR gc.period = '2do Semestre' THEN g.score END), 1) as avg_s2,
-        ROUND(AVG(g.score), 1) as avg_anual,
-        COUNT(CASE WHEN g.period = '1er Semestre' OR gc.period = '1er Semestre' THEN 1 END) as count_s1,
-        COUNT(CASE WHEN g.period = '2do Semestre' OR gc.period = '2do Semestre' THEN 1 END) as count_s2,
-        COUNT(*) as count_total,
-        COUNT(DISTINCT g.student_id) as total_students
+        st.is_retired,
+        st.status as student_status,
+        st.withdrawal_date
       FROM grades g
       LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
-      LEFT JOIN subjects s ON (CAST(gc.subject_id AS TEXT) = CAST(s.id AS TEXT) OR CAST(g.subject_id AS TEXT) = CAST(s.id AS TEXT))
-      LEFT JOIN levels l ON (CAST(gc.level_id AS TEXT) = CAST(l.id AS TEXT) OR CAST(g.level_id AS TEXT) = CAST(l.id AS TEXT))
+      LEFT JOIN students st ON g.student_id = st.id
+      LEFT JOIN subjects s ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(s.id AS TEXT)
+      LEFT JOIN levels l ON CAST(COALESCE(gc.level_id, g.level_id) AS TEXT) = CAST(l.id AS TEXT)
       WHERE (g.academic_year = $1 OR gc.academic_year = $1 OR g.academic_year IS NULL)
-        AND g.score > 0
+        AND COALESCE(g.grade_value, g.score) > 0
     `;
     const params: any[] = [academicYear];
     if (courseName) {
       params.push(String(courseName));
-      sql += ` AND (LOWER(COALESCE(l.name, g.course_name)) = LOWER($${params.length}) OR LOWER(COALESCE(g.course_name, '')) LIKE '%' || LOWER($${params.length}) || '%')`;
+      sql += ` AND (LOWER(COALESCE(l.name, g.course_name, st.desc_grado, '')) = LOWER($${params.length}) OR LOWER(COALESCE(l.name, g.course_name, st.desc_grado, '')) LIKE '%' || LOWER($${params.length}) || '%')`;
     }
     if (subjectName) {
       params.push(String(subjectName));
-      sql += ` AND (LOWER(COALESCE(s.name, g.subject_name)) = LOWER($${params.length}) OR LOWER(COALESCE(g.subject_name, '')) LIKE '%' || LOWER($${params.length}) || '%')`;
+      sql += ` AND (LOWER(COALESCE(s.name, g.subject_name, '')) = LOWER($${params.length}) OR LOWER(COALESCE(s.name, g.subject_name, '')) LIKE '%' || LOWER($${params.length}) || '%')`;
     }
-    sql += `
-      GROUP BY COALESCE(l.name, g.course_name), COALESCE(s.name, g.subject_name), COALESCE(CAST(gc.level_id AS TEXT), CAST(g.level_id AS TEXT)), COALESCE(CAST(gc.subject_id AS TEXT), CAST(g.subject_id AS TEXT))
-      ORDER BY course_name, subject_name;
-    `;
+
     const result = await query(sql, params);
-    const rows = result.rows.map((r: any) => {
-      const s1 = r.avg_s1 !== null && r.avg_s1 !== undefined ? parseFloat(String(r.avg_s1).replace(',', '.')) : null;
-      const s2 = r.avg_s2 !== null && r.avg_s2 !== undefined ? parseFloat(String(r.avg_s2).replace(',', '.')) : null;
-      let calculatedAnnual: number | null = null;
-      if (s1 !== null && s2 !== null) {
-        calculatedAnnual = roundGradeBackend((s1 + s2) / 2);
-      } else if (s1 !== null) {
-        calculatedAnnual = s1;
-      } else if (s2 !== null) {
-        calculatedAnnual = s2;
+
+    interface StudentAccum {
+      isRetired: boolean;
+      s1: { value: number; weight: number }[];
+      s2: { value: number; weight: number }[];
+    }
+    interface GroupAccum {
+      course_name: string;
+      subject_name: string;
+      level_id: string | null;
+      subject_id: string | null;
+      count_s1: number;
+      count_s2: number;
+      count_total: number;
+      students: Map<string, StudentAccum>;
+    }
+
+    const groups = new Map<string, GroupAccum>();
+
+    for (const r of result.rows || []) {
+      if (isFinalManualColumnBackend(r.col_title, r.grade_column_id)) continue;
+      const val = normalizeGradeBackend(r.effective_val);
+      if (val === null) continue;
+
+      const cName = String(r.course_name || 'Curso').trim();
+      const sName = String(r.subject_name || 'Asignatura').trim();
+      const groupKey = `${cName.toLowerCase()}||${sName.toLowerCase()}`;
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, {
+          course_name: cName,
+          subject_name: sName,
+          level_id: r.level_id || null,
+          subject_id: r.subject_id || null,
+          count_s1: 0,
+          count_s2: 0,
+          count_total: 0,
+          students: new Map()
+        });
       }
-      return {
-        ...r,
-        avg_anual: calculatedAnnual !== null ? calculatedAnnual.toFixed(1) : r.avg_anual
-      };
-    });
+      const grp = groups.get(groupKey)!;
+      const stKey = String(r.student_id || '');
+      if (!grp.students.has(stKey)) {
+        grp.students.set(stKey, {
+          isRetired: isStudentRetiredHelper(r),
+          s1: [],
+          s2: []
+        });
+      }
+      const stAcc = grp.students.get(stKey)!;
+
+      const pNorm = String(r.effective_period || '').trim().toLowerCase();
+      const isS2 = String(r.grade_column_id || '').includes('S2') || pNorm.includes('2') || pNorm.includes('segundo');
+      const item = { value: roundGradeBackend(val), weight: Number(r.col_weighting || 0) };
+
+      grp.count_total++;
+      if (isS2) {
+        grp.count_s2++;
+        stAcc.s2.push(item);
+      } else {
+        grp.count_s1++;
+        stAcc.s1.push(item);
+      }
+    }
+
+    const rows = Array.from(groups.values())
+      .map(grp => {
+        const s1StudentAvgs: number[] = [];
+        const s2StudentAvgs: number[] = [];
+        const annualStudentAvgs: number[] = [];
+
+        grp.students.forEach(stAcc => {
+          if (stAcc.isRetired) return;
+          const stS1 = calculateWeightedAverageBackend(stAcc.s1).rounded;
+          const stS2 = calculateWeightedAverageBackend(stAcc.s2).rounded;
+          if (stS1 !== null) s1StudentAvgs.push(stS1);
+          if (stS2 !== null) s2StudentAvgs.push(stS2);
+
+          if (stS1 !== null && stS2 !== null) {
+            const stAn = calculateAverageBackend([stS1, stS2]);
+            if (stAn !== null) annualStudentAvgs.push(stAn);
+          } else if (stS1 !== null) {
+            annualStudentAvgs.push(stS1);
+          } else if (stS2 !== null) {
+            annualStudentAvgs.push(stS2);
+          }
+        });
+
+        const avgS1 = calculateAverageBackend(s1StudentAvgs);
+        const avgS2 = calculateAverageBackend(s2StudentAvgs);
+        const avgAnual = calculateAverageBackend(annualStudentAvgs);
+
+        return {
+          course_name: grp.course_name,
+          subject_name: grp.subject_name,
+          level_id: grp.level_id,
+          subject_id: grp.subject_id,
+          avg_s1: avgS1 !== null ? avgS1.toFixed(1) : null,
+          avg_s2: avgS2 !== null ? avgS2.toFixed(1) : null,
+          avg_anual: avgAnual !== null ? avgAnual.toFixed(1) : null,
+          count_s1: grp.count_s1,
+          count_s2: grp.count_s2,
+          count_total: grp.count_total,
+          total_students: grp.students.size
+        };
+      })
+      .sort((a, b) => a.course_name.localeCompare(b.course_name, 'es') || a.subject_name.localeCompare(b.subject_name, 'es'));
+
     res.json(rows);
   } catch (err) {
     console.error('Error al obtener resumen de promedios para docentes:', err);
@@ -6387,13 +6547,26 @@ router.post('/grades', authMiddleware, checkRoles(['Admin', 'Docente']), async (
   const { studentId, gradeColumnId, gradeValue, period, levelId, subjectId, courseName, subjectName, academicYear } = req.body;
   try {
     const ctx = await resolveGradeContext(levelId, subjectId, courseName, subjectName);
+
+    // Resolver semestre real desde grade_columns cuando el periodo viene como Anual/Todos
+    let effectivePeriod = String(period || '').trim();
+    if (!effectivePeriod || effectivePeriod === 'Anual' || effectivePeriod === 'Todos') {
+      const colInfo = await query('SELECT period FROM grade_columns WHERE id = $1 LIMIT 1', [gradeColumnId]).catch(() => ({ rows: [] }));
+      const dbP = String(colInfo.rows?.[0]?.period || '').trim();
+      if (dbP && dbP !== 'Anual' && dbP !== 'Todos') {
+        effectivePeriod = dbP;
+      } else {
+        effectivePeriod = String(gradeColumnId || '').includes('S2') ? '2do Semestre' : '1er Semestre';
+      }
+    }
+
     // 1. Verificar bloqueo semestral / por curso / asignatura
-    if (await isGradeEntryLocked(ctx.canonicalLevelId, ctx.canonicalSubjectId, period || '1er Semestre')) {
-      return res.status(403).json({ error: `El ingreso y edición de calificaciones para ${period || 'este semestre'} se encuentra bloqueado por Cierre Semestral.` });
+    if (await isGradeEntryLocked(ctx.canonicalLevelId, ctx.canonicalSubjectId, effectivePeriod)) {
+      return res.status(403).json({ error: `El ingreso y edición de calificaciones para ${effectivePeriod} se encuentra bloqueado por Cierre Semestral.` });
     }
 
     // 2. REGLA MINEDUC: Si un estudiante está retirado, no admite nuevas calificaciones
-    const stCheck = await query('SELECT is_retired, status, withdrawal_date FROM students WHERE id = $1 OR run = $1 LIMIT 1', [studentId]);
+    const stCheck = await query('SELECT is_retired, status, withdrawal_date, desc_grado FROM students WHERE id = $1 OR run = $1 LIMIT 1', [studentId]);
     if (stCheck.rows.length > 0 && isStudentRetiredHelper(stCheck.rows[0])) {
       return res.status(400).json({ error: 'No se pueden registrar calificaciones para un estudiante retirado.' });
     }
@@ -6404,27 +6577,47 @@ router.post('/grades', authMiddleware, checkRoles(['Admin', 'Docente']), async (
       return res.json({ success: true, deleted: true });
     }
 
-    let valNum = parseFloat(gradeValue);
-    if (isNaN(valNum)) {
-      valNum = conceptToNumberHelper(gradeValue);
-    }
-    if (valNum > 7.0 && valNum <= 70.0) {
-      valNum = roundGradeBackend(valNum / 10.0);
+    let valNum = normalizeGradeBackend(gradeValue);
+    if (valNum === null) {
+      const cVal = conceptToNumberHelper(String(gradeValue));
+      valNum = !isNaN(cVal) && cVal > 0 ? roundGradeBackend(cVal) : null;
+    } else {
+      valNum = roundGradeBackend(valNum);
     }
 
-    if (isNaN(valNum) || valNum <= 0) {
+    if (valNum === null || isNaN(valNum) || valNum <= 0) {
       await query('DELETE FROM grades WHERE student_id = $1 AND grade_column_id = $2', [studentId, gradeColumnId]);
       return res.json({ success: true, deleted: true });
     }
 
+    let resolvedCourseName = String(courseName || stCheck.rows?.[0]?.desc_grado || '').trim();
+    let resolvedSubjectName = String(subjectName || '').trim();
+    if (!resolvedCourseName || !resolvedSubjectName) {
+      const [lvlNameRes, subjNameRes] = await Promise.all([
+        !resolvedCourseName ? query('SELECT name FROM levels WHERE CAST(id AS TEXT) = $1 LIMIT 1', [ctx.canonicalLevelId]).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] }),
+        !resolvedSubjectName ? query('SELECT name FROM subjects WHERE CAST(id AS TEXT) = $1 LIMIT 1', [ctx.canonicalSubjectId]).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] })
+      ]);
+      if (!resolvedCourseName) resolvedCourseName = lvlNameRes.rows?.[0]?.name || '';
+      if (!resolvedSubjectName) resolvedSubjectName = subjNameRes.rows?.[0]?.name || '';
+    }
+
     const gradeId = `GRD-${studentId}-${gradeColumnId}`;
+    const yearNum = parseInt(String(academicYear || 2026), 10);
     await query(
-      `INSERT INTO grades (id, student_id, grade_column_id, grade_value, period, level_id, subject_id, academic_year)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO grades (id, student_id, grade_column_id, grade_value, score, course_name, subject_name, period, level_id, subject_id, academic_year)
+       VALUES ($1, $2, $3, $4, $4, NULLIF($5, ''), NULLIF($6, ''), $7, $8, $9, $10)
        ON CONFLICT (student_id, grade_column_id)
-       DO UPDATE SET grade_value = EXCLUDED.grade_value, period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
-      [gradeId, studentId, gradeColumnId, valNum, period || '1er Semestre', ctx.canonicalLevelId, ctx.canonicalSubjectId, parseInt(String(academicYear || 2026), 10)]
-    );
+       DO UPDATE SET grade_value = EXCLUDED.grade_value, score = EXCLUDED.score, course_name = COALESCE(EXCLUDED.course_name, grades.course_name), subject_name = COALESCE(EXCLUDED.subject_name, grades.subject_name), period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
+      [gradeId, studentId, gradeColumnId, valNum, resolvedCourseName, resolvedSubjectName, effectivePeriod, ctx.canonicalLevelId, ctx.canonicalSubjectId, yearNum]
+    ).catch(async () => {
+      await query(
+        `INSERT INTO grades (id, student_id, grade_column_id, grade_value, period, level_id, subject_id, academic_year)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (student_id, grade_column_id)
+         DO UPDATE SET grade_value = EXCLUDED.grade_value, period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
+        [gradeId, studentId, gradeColumnId, valNum, effectivePeriod, ctx.canonicalLevelId, ctx.canonicalSubjectId, yearNum]
+      );
+    });
 
     await logAudit(req, 'SAVE_GRADE', `Nota ${valNum} registrada para estudiante ${studentId}`);
     res.json({ success: true });
@@ -6449,46 +6642,86 @@ router.post('/grades/batch', authMiddleware, checkRoles(['Admin', 'Docente']), a
       courseName || sample?.courseName,
       subjectName || sample?.subjectName
     );
-    if (sample && (await isGradeEntryLocked(ctx.canonicalLevelId, ctx.canonicalSubjectId, sample.period || '1er Semestre'))) {
-      return res.status(403).json({ error: `El ingreso y edición de calificaciones para ${sample.period || 'este semestre'} se encuentra bloqueado por Cierre Semestral.` });
+    const samplePeriod = (sample?.period && sample.period !== 'Anual' && sample.period !== 'Todos')
+      ? sample.period
+      : (String(sample?.gradeColumnId || '').includes('S2') ? '2do Semestre' : '1er Semestre');
+    if (sample && (await isGradeEntryLocked(ctx.canonicalLevelId, ctx.canonicalSubjectId, samplePeriod))) {
+      return res.status(403).json({ error: `El ingreso y edición de calificaciones para ${samplePeriod} se encuentra bloqueado por Cierre Semestral.` });
     }
 
-    // Consultar estado de retiro en una sola consulta en vez de N consultas individuales
-    const allStRes = await query('SELECT id, run, is_retired, status, withdrawal_date FROM students').catch(() => ({ rows: [] }));
+    // Consultar estado de retiro y curso en una sola consulta, además del período real de las columnas involucradas
+    const colIds = Array.from(new Set(grades.map((g: any) => String(g.gradeColumnId || '')).filter(Boolean)));
+    const [allStRes, colPeriodsRes, lvlNameRes, subjNameRes] = await Promise.all([
+      query('SELECT id, run, is_retired, status, withdrawal_date, desc_grado FROM students').catch(() => ({ rows: [] })),
+      colIds.length > 0 ? query('SELECT id, period FROM grade_columns WHERE id = ANY($1)', [colIds]).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] }),
+      !courseName ? query('SELECT name FROM levels WHERE CAST(id AS TEXT) = $1 LIMIT 1', [ctx.canonicalLevelId]).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] }),
+      !subjectName ? query('SELECT name FROM subjects WHERE CAST(id AS TEXT) = $1 LIMIT 1', [ctx.canonicalSubjectId]).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] })
+    ]);
+    const colPeriodMap = new Map<string, string>();
+    (colPeriodsRes.rows || []).forEach((c: any) => {
+      if (c.id && c.period && c.period !== 'Anual' && c.period !== 'Todos') colPeriodMap.set(String(c.id), String(c.period));
+    });
+    const stCourseMap = new Map<string, string>();
     const retiredIds = new Set<string>();
     (allStRes.rows || []).forEach((st: any) => {
+      if (st.id && st.desc_grado) stCourseMap.set(String(st.id), String(st.desc_grado));
       if (isStudentRetiredHelper(st)) {
         if (st.id) retiredIds.add(String(st.id));
         if (st.run) retiredIds.add(String(st.run));
       }
     });
 
+    const fallbackCourseName = String(courseName || lvlNameRes.rows?.[0]?.name || '').trim();
+    const fallbackSubjectName = String(subjectName || subjNameRes.rows?.[0]?.name || '').trim();
     const validGrades = grades.filter((g: any) => !retiredIds.has(String(g.studentId)));
 
     // Ejecutar upserts en lotes paralelos de 12 para acelerar drásticamente el guardado en Supabase
     const BATCH_SIZE = 12;
+    let savedCount = 0;
     for (let i = 0; i < validGrades.length; i += BATCH_SIZE) {
       const chunk = validGrades.slice(i, i + BATCH_SIZE);
       await Promise.all(
         chunk.map((g: any) => {
-          let valNum = parseFloat(g.gradeValue);
-          if (isNaN(valNum)) {
-            valNum = conceptToNumberHelper(g.gradeValue);
+          let valNum = normalizeGradeBackend(g.gradeValue);
+          if (valNum === null) {
+            const cVal = conceptToNumberHelper(String(g.gradeValue || ''));
+            valNum = !isNaN(cVal) && cVal > 0 ? roundGradeBackend(cVal) : null;
+          } else {
+            valNum = roundGradeBackend(valNum);
           }
+          if (valNum === null || valNum <= 0) {
+            return Promise.resolve();
+          }
+          savedCount++;
+          const rawGPeriod = String(g.period || '').trim();
+          const effPeriod = (rawGPeriod && rawGPeriod !== 'Anual' && rawGPeriod !== 'Todos')
+            ? rawGPeriod
+            : (colPeriodMap.get(String(g.gradeColumnId)) || (String(g.gradeColumnId || '').includes('S2') ? '2do Semestre' : '1er Semestre'));
+          const effCourse = String(g.courseName || fallbackCourseName || stCourseMap.get(String(g.studentId)) || '').trim();
+          const effSubject = String(g.subjectName || fallbackSubjectName || '').trim();
           const gradeId = `GRD-${g.studentId}-${g.gradeColumnId}`;
+          const yearNum = parseInt(String(g.academicYear || 2026), 10);
           return query(
-            `INSERT INTO grades (id, student_id, grade_column_id, grade_value, period, level_id, subject_id, academic_year)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            `INSERT INTO grades (id, student_id, grade_column_id, grade_value, score, course_name, subject_name, period, level_id, subject_id, academic_year)
+             VALUES ($1, $2, $3, $4, $4, NULLIF($5, ''), NULLIF($6, ''), $7, $8, $9, $10)
              ON CONFLICT (student_id, grade_column_id)
-             DO UPDATE SET grade_value = EXCLUDED.grade_value, period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
-            [gradeId, g.studentId, g.gradeColumnId, valNum, g.period || '1er Semestre', ctx.canonicalLevelId, ctx.canonicalSubjectId, parseInt(String(g.academicYear || 2026), 10)]
+             DO UPDATE SET grade_value = EXCLUDED.grade_value, score = EXCLUDED.score, course_name = COALESCE(EXCLUDED.course_name, grades.course_name), subject_name = COALESCE(EXCLUDED.subject_name, grades.subject_name), period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
+            [gradeId, g.studentId, g.gradeColumnId, valNum, effCourse, effSubject, effPeriod, ctx.canonicalLevelId, ctx.canonicalSubjectId, yearNum]
+          ).catch(() =>
+            query(
+              `INSERT INTO grades (id, student_id, grade_column_id, grade_value, period, level_id, subject_id, academic_year)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               ON CONFLICT (student_id, grade_column_id)
+               DO UPDATE SET grade_value = EXCLUDED.grade_value, period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
+              [gradeId, g.studentId, g.gradeColumnId, valNum, effPeriod, ctx.canonicalLevelId, ctx.canonicalSubjectId, yearNum]
+            )
           );
         })
       );
     }
 
-    await logAudit(req, 'SAVE_GRADES_BATCH', `Guardado masivo de ${validGrades.length} calificaciones`);
-    res.json({ success: true, count: validGrades.length });
+    await logAudit(req, 'SAVE_GRADES_BATCH', `Guardado masivo de ${savedCount} calificaciones`);
+    res.json({ success: true, count: savedCount });
   } catch (err) {
     console.error('Error al guardar calificaciones masivas:', err);
     res.status(500).json({ error: 'Error al guardar calificaciones masivas.' });
@@ -6648,7 +6881,14 @@ router.post('/grades/cumulative', authMiddleware, checkRoles(['Admin', 'Docente'
     const normLevel = String(levelId || 1);
     const normSubject = String(subjectId || 1);
     const normYear = parseInt(String(academicYear || 2026), 10);
-    const normPeriod = period || '1er Semestre';
+    let normPeriod = String(period || '').trim();
+    if (!normPeriod || normPeriod === 'Anual' || normPeriod === 'Todos') {
+      const colInfo = await query('SELECT period FROM grade_columns WHERE id = $1 LIMIT 1', [gradeColumnId]).catch(() => ({ rows: [] }));
+      const dbP = String(colInfo.rows?.[0]?.period || '').trim();
+      normPeriod = (dbP && dbP !== 'Anual' && dbP !== 'Todos')
+        ? dbP
+        : (String(gradeColumnId || '').includes('S2') ? '2do Semestre' : '1er Semestre');
+    }
 
     // 1. Guardar o actualizar definición de la evaluación acumulativa (sintaxis PostgreSQL nativa)
     await query(
@@ -6659,13 +6899,14 @@ router.post('/grades/cumulative', authMiddleware, checkRoles(['Admin', 'Docente'
     ).catch(() => { });
 
     // 2. Procesar y guardar cada sub-nota en lotes paralelos
-    const studentGradesSum: Record<string, { sum: number; count: number }> = {};
+    const studentGradesList: Record<string, number[]> = {};
     const subGradePromises: Promise<any>[] = [];
 
     if (subGrades && typeof subGrades === 'object') {
       for (const [key, val] of Object.entries(subGrades)) {
-        const numVal = parseFloat(String(val));
-        if (isNaN(numVal) || numVal <= 0) continue;
+        const numVal = normalizeGradeBackend(val);
+        if (numVal === null || numVal <= 0) continue;
+        const roundedSubVal = roundGradeBackend(numVal);
 
         const parts = key.split('_');
         if (parts.length < 2) continue;
@@ -6678,15 +6919,14 @@ router.post('/grades/cumulative', authMiddleware, checkRoles(['Admin', 'Docente'
             `INSERT INTO cumulative_sub_grades (id, grade_column_id, sub_evaluation_id, student_id, sub_grade_value, period, level_id, subject_id, academic_year)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              ON CONFLICT (id) DO UPDATE SET sub_grade_value = EXCLUDED.sub_grade_value, period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
-            [subGradeId, gradeColumnId, subEvalId, studentId, numVal, normPeriod, normLevel, normSubject, normYear]
+            [subGradeId, gradeColumnId, subEvalId, studentId, roundedSubVal, normPeriod, normLevel, normSubject, normYear]
           ).catch(() => { })
         );
 
-        if (!studentGradesSum[studentId]) {
-          studentGradesSum[studentId] = { sum: 0, count: 0 };
+        if (!studentGradesList[studentId]) {
+          studentGradesList[studentId] = [];
         }
-        studentGradesSum[studentId].sum += numVal;
-        studentGradesSum[studentId].count += 1;
+        studentGradesList[studentId].push(roundedSubVal);
       }
     }
 
@@ -6694,24 +6934,32 @@ router.post('/grades/cumulative', authMiddleware, checkRoles(['Admin', 'Docente'
       await Promise.all(subGradePromises);
     }
 
-    // 3. Calcular promedio acumulativo de cada estudiante y actualizar la nota final en paralelo
+    // 3. Calcular promedio acumulativo exacto de cada estudiante y actualizar la nota final en paralelo
     const calculatedAverages: Record<string, number> = {};
     const mainGradePromises: Promise<any>[] = [];
 
-    for (const [studentId, stats] of Object.entries(studentGradesSum)) {
-      if (stats.count > 0) {
-        const avg = roundGradeBackend(stats.sum / stats.count);
+    for (const [studentId, vals] of Object.entries(studentGradesList)) {
+      const avg = calculateAverageBackend(vals);
+      if (avg !== null && avg > 0) {
         calculatedAverages[studentId] = avg;
 
         const mainGradeId = `GRD-${studentId}-${gradeColumnId}`;
         mainGradePromises.push(
           query(
-            `INSERT INTO grades (id, student_id, grade_column_id, grade_value, period, level_id, subject_id, academic_year)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            `INSERT INTO grades (id, student_id, grade_column_id, grade_value, score, period, level_id, subject_id, academic_year)
+             VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8)
              ON CONFLICT (student_id, grade_column_id)
-             DO UPDATE SET grade_value = EXCLUDED.grade_value, period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
+             DO UPDATE SET grade_value = EXCLUDED.grade_value, score = EXCLUDED.score, period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
             [mainGradeId, studentId, gradeColumnId, avg, normPeriod, normLevel, normSubject, normYear]
-          ).catch(() => { })
+          ).catch(() =>
+            query(
+              `INSERT INTO grades (id, student_id, grade_column_id, grade_value, period, level_id, subject_id, academic_year)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               ON CONFLICT (student_id, grade_column_id)
+               DO UPDATE SET grade_value = EXCLUDED.grade_value, period = EXCLUDED.period, level_id = EXCLUDED.level_id, subject_id = EXCLUDED.subject_id, academic_year = EXCLUDED.academic_year`,
+              [mainGradeId, studentId, gradeColumnId, avg, normPeriod, normLevel, normSubject, normYear]
+            ).catch(() => { })
+          )
         );
       }
     }
@@ -7498,37 +7746,48 @@ router.get('/apoderado/pupilos', authMiddleware, async (req: Request, res: Respo
 
         const seenGradeIds = new Set<string>();
         const subGradesList: any[] = [];
-        let sum = 0;
-        let count = 0;
+        let manualSem1Concept = '';
+        let manualSem2Concept = '';
 
         matchedGradesForSub.forEach((g: any) => {
           const dedupKey = String(g.id || g.grade_column_id || `${g.subject_id}_${subGradesList.length}`);
           if (seenGradeIds.has(dedupKey)) return;
           seenGradeIds.add(dedupKey);
 
-          const val = parseFloat(g.grade_value);
-          if (!isNaN(val) && val > 0) {
+          const normVal = normalizeGradeBackend(g.grade_value ?? g.score);
+          if (normVal !== null && normVal > 0) {
             const colObj = colsById.get(String(g.grade_column_id)) || subColsAll.find((c: any) => String(c.id) === String(g.grade_column_id));
-            const normVal = val > 7.0 ? roundGradeBackend(val / 10.0) : val;
+            const labelStr = colObj?.title || g.evaluation_name || '';
             const periodStr = String(colObj?.period || g.period || (String(g.grade_column_id || '').includes('-S2-') ? '2do Semestre' : '1er Semestre'));
             const semNum = colObj?.semester ? Number(colObj.semester) : (periodStr.includes('2') ? 2 : 1);
+
+            if (isFinalManualColumnBackend(labelStr, g.grade_column_id)) {
+              if (isConceptual) {
+                const c = numberToConceptBackend(normVal);
+                if (c !== '-') {
+                  if (semNum === 2) manualSem2Concept = c;
+                  else manualSem1Concept = c;
+                }
+              }
+              return;
+            }
+
+            const roundedVal = roundGradeBackend(normVal);
             const posMatch = String(g.grade_column_id || '').match(/[-_](?:P|N)(\d+)$/i);
             const posNum = Number(colObj?.position ?? colObj?.column_index ?? (posMatch ? posMatch[1] : 0)) || (subGradesList.length + 1);
-            const labelStr = colObj?.title || g.evaluation_name || `Nota ${posNum}`;
 
             subGradesList.push({
               id: g.id,
               gradeColumnId: g.grade_column_id,
-              label: labelStr,
-              value: normVal,
-              concept: isConceptual ? numberToConceptHelper(normVal) : undefined,
+              label: labelStr || `Nota ${posNum}`,
+              value: roundedVal,
+              weight: Number(colObj?.weighting || 0),
+              concept: isConceptual ? numberToConceptBackend(roundedVal) : undefined,
               period: periodStr,
               semester: semNum,
               columnIndex: posNum,
               date: colObj?.created_at || colObj?.date || g.created_at || null
             });
-            sum += normVal;
-            count++;
           }
         });
 
@@ -7536,27 +7795,40 @@ router.get('/apoderado/pupilos', authMiddleware, async (req: Request, res: Respo
 
         const sem1Grades = subGradesList.filter(g => g.semester === 1);
         const sem2Grades = subGradesList.filter(g => g.semester === 2);
-        const sem1Average = sem1Grades.length > 0 ? roundGradeBackend(sem1Grades.reduce((acc, x) => acc + x.value, 0) / sem1Grades.length) : 0;
-        const sem2Average = sem2Grades.length > 0 ? roundGradeBackend(sem2Grades.reduce((acc, x) => acc + x.value, 0) / sem2Grades.length) : 0;
+        const sem1Calc = calculateWeightedAverageBackend(sem1Grades.map(x => ({ value: x.value, weight: x.weight })));
+        const sem2Calc = calculateWeightedAverageBackend(sem2Grades.map(x => ({ value: x.value, weight: x.weight })));
+
+        const sem1EffectiveNum = isConceptual && manualSem1Concept ? conceptToNumberHelper(manualSem1Concept) : (sem1Calc.rounded ?? 0);
+        const sem2EffectiveNum = isConceptual && manualSem2Concept ? conceptToNumberHelper(manualSem2Concept) : (sem2Calc.rounded ?? 0);
+
+        const sem1Average = sem1EffectiveNum;
+        const sem2Average = sem2EffectiveNum;
 
         // Promedio anual oficial según Decreto 67: promedio entre semestres cuando ambos existen
         let average = 0;
+        let rawAverage: number | null = null;
         if (sem1Average > 0 && sem2Average > 0) {
-          average = roundGradeBackend((sem1Average + sem2Average) / 2);
+          rawAverage = calculateRawAverageBackend([sem1Average, sem2Average]);
+          average = calculateAverageBackend([sem1Average, sem2Average]) ?? 0;
         } else if (sem1Average > 0) {
+          rawAverage = sem1Calc.raw ?? sem1Average;
           average = sem1Average;
         } else if (sem2Average > 0) {
+          rawAverage = sem2Calc.raw ?? sem2Average;
           average = sem2Average;
-        } else if (count > 0) {
-          average = roundGradeBackend(sum / count);
+        } else if (subGradesList.length > 0) {
+          const allCalc = calculateWeightedAverageBackend(subGradesList.map(x => ({ value: x.value, weight: x.weight })));
+          rawAverage = allCalc.raw;
+          average = allCalc.rounded ?? 0;
         }
 
-        const conceptAverage = isConceptual
+        const hasAnyData = subGradesList.length > 0 || Boolean(manualSem1Concept) || Boolean(manualSem2Concept);
+        const conceptAverage = isConceptual && hasAnyData
           ? (sem1Average > 0 && sem2Average > 0
-              ? numberToConceptHelper((sem1Average + sem2Average) / 2)
-              : (sem1Average > 0 ? numberToConceptHelper(sem1Average) : (sem2Average > 0 ? numberToConceptHelper(sem2Average) : (count > 0 ? numberToConceptHelper(average) : undefined))))
+              ? numberToConceptBackend(calculateAverageBackend([sem1Average, sem2Average]))
+              : (manualSem1Concept || manualSem2Concept || (sem1Average > 0 ? numberToConceptBackend(sem1Average) : (sem2Average > 0 ? numberToConceptBackend(sem2Average) : (average > 0 ? numberToConceptBackend(average) : undefined)))))
           : undefined;
-        const status = count === 0
+        const status = !hasAnyData
           ? 'SIN NOTAS'
           : isConceptual
             ? (conceptAverage === 'I' ? 'REPROBADO' : 'APROBADO')
@@ -7571,7 +7843,10 @@ router.get('/apoderado/pupilos', authMiddleware, async (req: Request, res: Respo
             conceptAverage,
             sem1Average,
             sem2Average,
+            rawSem1Average: sem1Calc.raw,
+            rawSem2Average: sem2Calc.raw,
             average,
+            rawAverage,
             status,
             grades: subGradesList
           });
@@ -7580,31 +7855,19 @@ router.get('/apoderado/pupilos', authMiddleware, async (req: Request, res: Respo
         }
       });
 
-      let overallSum = 0;
-      let overallCount = 0;
-      let sem1Sum = 0;
-      let sem1Count = 0;
-      let sem2Sum = 0;
-      let sem2Count = 0;
+      const overallSubjAvgs: number[] = [];
+      const sem1SubjAvgs: number[] = [];
+      const sem2SubjAvgs: number[] = [];
       subjectMap.forEach(subObj => {
         if (!subObj.isConceptual) {
-          if (subObj.average > 0) {
-            overallSum += subObj.average;
-            overallCount++;
-          }
-          if (subObj.sem1Average > 0) {
-            sem1Sum += subObj.sem1Average;
-            sem1Count++;
-          }
-          if (subObj.sem2Average > 0) {
-            sem2Sum += subObj.sem2Average;
-            sem2Count++;
-          }
+          if (subObj.average > 0) overallSubjAvgs.push(subObj.average);
+          if (subObj.sem1Average > 0) sem1SubjAvgs.push(subObj.sem1Average);
+          if (subObj.sem2Average > 0) sem2SubjAvgs.push(subObj.sem2Average);
         }
       });
-      const overallAvg = overallCount > 0 ? roundGradeBackend(overallSum / overallCount) : 0;
-      const sem1OverallAvg = sem1Count > 0 ? roundGradeBackend(sem1Sum / sem1Count) : 0;
-      const sem2OverallAvg = sem2Count > 0 ? roundGradeBackend(sem2Sum / sem2Count) : 0;
+      const overallAvg = calculateAverageBackend(overallSubjAvgs) ?? 0;
+      const sem1OverallAvg = calculateAverageBackend(sem1SubjAvgs) ?? 0;
+      const sem2OverallAvg = calculateAverageBackend(sem2SubjAvgs) ?? 0;
 
       const studentObs = allObs
         .filter((o: any) => String(o.student_id) === String(st.id) || String(o.student_run) === String(st.run))

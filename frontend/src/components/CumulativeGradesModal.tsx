@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Edit2, Trash2, Save, BarChart2, CheckCircle2, Clipboard, Zap, Sparkles, HelpCircle, FileSpreadsheet } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { isStudentRetired, getStudentWithdrawalDate } from '../utils/course';
-import { roundGrade, formatGrade } from '../utils/gradeCalculations';
+import { roundGrade, formatGrade, calculateAverage } from '../utils/gradeCalculations';
 
 export interface SubEvaluation {
   id: string;
@@ -295,21 +295,18 @@ export const CumulativeGradesModal: React.FC<CumulativeGradesModalProps> = ({
 
   // Calcular promedio acumulativo de un estudiante
   const calculateStudentSubAverage = (studentId: string): { formatted: string; raw: number; isRed: boolean } => {
-    let sum = 0;
-    let count = 0;
+    const validVals: number[] = [];
 
     subEvaluations.forEach(sub => {
       const val = subGradesMap[`${studentId}_${sub.id}`];
       if (val && val > 0) {
-        sum += val;
-        count++;
+        validVals.push(roundGrade(val));
       }
     });
 
-    if (count === 0) return { formatted: '-', raw: 0, isRed: false };
+    if (validVals.length === 0) return { formatted: '-', raw: 0, isRed: false };
 
-    const rawAvg = sum / count;
-    const roundedAvg = roundGrade(rawAvg);
+    const roundedAvg = calculateAverage(validVals) ?? 0;
     const isRed = roundedAvg < 4.0;
 
     return {

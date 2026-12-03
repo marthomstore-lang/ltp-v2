@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Printer, Settings, Award, AlertCircle, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { roundGrade, calculateAverage, numberToConcept } from '../utils/gradeCalculations';
 
 interface SubjectColumn {
   colNumber: number;
@@ -170,14 +171,15 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
                 const subPerf = liveSt.subjectGrades[col.internalName] ||
                   Object.entries(liveSt.subjectGrades).find(([k]) => k.toLowerCase() === col.internalName.toLowerCase())?.[1];
 
-                const rawVal = subPerf?.annualAverage || subPerf?.average;
+                const rawVal = subPerf?.annualAverage ?? subPerf?.average;
                 if (st.sf === 'Y' || rawVal === undefined || rawVal === null || rawVal === '-' || rawVal === '') {
                   updatedSubjectGrades[String(col.colNumber)] = '-';
                 } else {
                   const numVal = typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal).replace(',', '.'));
                   if (!isNaN(numVal) && numVal > 0) {
-                    updatedSubjectGrades[String(col.colNumber)] = numVal.toFixed(1).replace('.', ',');
-                    numericAverages.push(numVal);
+                    const rounded = roundGrade(numVal);
+                    updatedSubjectGrades[String(col.colNumber)] = rounded.toFixed(1).replace('.', ',');
+                    numericAverages.push(rounded);
                   } else {
                     updatedSubjectGrades[String(col.colNumber)] = '-';
                   }
@@ -185,12 +187,14 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
               }
 
               let gpaStr = st.promedio;
+              let generalAvgNum = 0;
               if (st.sf !== 'Y') {
                 if (typeof liveSt.promedioGeneral === 'number' && liveSt.promedioGeneral > 0) {
-                  gpaStr = liveSt.promedioGeneral.toFixed(1).replace('.', ',');
+                  generalAvgNum = roundGrade(liveSt.promedioGeneral);
+                  gpaStr = generalAvgNum.toFixed(1).replace('.', ',');
                 } else if (numericAverages.length > 0) {
-                  const sum = numericAverages.reduce((a, b) => a + b, 0);
-                  gpaStr = (Math.round((sum / numericAverages.length + 1e-9) * 10) / 10).toFixed(1).replace('.', ',');
+                  generalAvgNum = calculateAverage(numericAverages) ?? 0;
+                  if (generalAvgNum > 0) gpaStr = generalAvgNum.toFixed(1).replace('.', ',');
                 }
               }
 
@@ -198,37 +202,45 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
               const reliPerf = liveSt.subjectGrades['Religión'] ||
                 Object.entries(liveSt.subjectGrades).find(([k]) => k.toLowerCase().includes('relig'))?.[1];
               let updatedReli = st.religion;
-              if (reliPerf && (reliPerf.average || reliPerf.annualAverage)) {
-                const rRaw = reliPerf.annualAverage || reliPerf.average;
-                if (typeof rRaw === 'string' && ['MB', 'B', 'S', 'I'].includes(rRaw.toUpperCase())) {
-                  updatedReli = rRaw.toUpperCase();
-                } else {
-                  const rAvg = typeof rRaw === 'number' ? rRaw : parseFloat(String(rRaw).replace(',', '.'));
-                  if (!isNaN(rAvg) && rAvg > 0) {
-                    if (rAvg >= 6.0) updatedReli = 'MB';
-                    else if (rAvg >= 5.0) updatedReli = 'B';
-                    else if (rAvg >= 4.0) updatedReli = 'S';
-                    else updatedReli = 'I';
-                  }
-                }
+              if (reliPerf && (reliPerf.annualAverage || reliPerf.average)) {
+                const c = numberToConcept(reliPerf.annualAverage ?? reliPerf.average);
+                if (c !== '-') updatedReli = c;
               }
 
               // Orientación
               const orPerf = liveSt.subjectGrades['Orientación'] ||
                 Object.entries(liveSt.subjectGrades).find(([k]) => k.toLowerCase().includes('orientac'))?.[1];
               let updatedOrientacion = st.orientacion;
-              if (orPerf && (orPerf.average || orPerf.annualAverage)) {
-                const oRaw = orPerf.annualAverage || orPerf.average;
-                if (typeof oRaw === 'string' && ['MB', 'B', 'S', 'I'].includes(oRaw.toUpperCase())) {
-                  updatedOrientacion = oRaw.toUpperCase();
-                } else {
-                  const oAvg = typeof oRaw === 'number' ? oRaw : parseFloat(String(oRaw).replace(',', '.'));
-                  if (!isNaN(oAvg) && oAvg > 0) {
-                    if (oAvg >= 6.0) updatedOrientacion = 'MB';
-                    else if (oAvg >= 5.0) updatedOrientacion = 'B';
-                    else if (oAvg >= 4.0) updatedOrientacion = 'S';
-                    else updatedOrientacion = 'I';
+              if (orPerf && (orPerf.annualAverage || orPerf.average)) {
+                const c = numberToConcept(orPerf.annualAverage ?? orPerf.average);
+                if (c !== '-') updatedOrientacion = c;
+              }
+
+              // Recalcular situación final (sf) según Decreto 67/2018 cuando existen calificaciones sincronizadas
+              let updatedSf = st.sf;
+              let updatedObs = st.observaciones;
+              if (st.sf !== 'Y' && numericAverages.length > 0 && generalAvgNum > 0) {
+                const failedSubs = numericAverages.filter(v => v < 4.0).length;
+                const attVal = parseFloat(String(st.attendance || '92').replace('%', '')) || 0;
+                const passesAcademics =
+                  (failedSubs === 0 && generalAvgNum >= 4.0) ||
+                  (failedSubs === 1 && generalAvgNum >= 4.5) ||
+                  (failedSubs === 2 && generalAvgNum >= 5.0);
+                const passesAttendance = attVal >= 85.0;
+                if (passesAcademics && passesAttendance) {
+                  updatedSf = 'P';
+                  updatedObs = '';
+                } else if (!passesAttendance && passesAcademics) {
+                  if (attVal >= 80.0) {
+                    updatedSf = 'P';
+                    updatedObs = 'Dec. 67 Art. 11';
+                  } else {
+                    updatedSf = 'R';
+                    updatedObs = 'Reprobado Inasistencia';
                   }
+                } else {
+                  updatedSf = 'R';
+                  updatedObs = failedSubs > 0 ? `${failedSubs} asig. reprobadas` : '';
                 }
               }
 
@@ -237,11 +249,48 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
                 subjectGrades: updatedSubjectGrades,
                 promedio: gpaStr,
                 religion: updatedReli,
-                orientacion: updatedOrientacion
+                orientacion: updatedOrientacion,
+                sf: updatedSf,
+                observaciones: updatedObs
               };
             }
             return st;
           });
+
+          // Recalcular cuadro estadístico del acta en base a la nómina sincronizada
+          if (data.stats) {
+            let matInicialM = 0, matInicialF = 0;
+            let retM = 0, retF = 0;
+            let promM = 0, promF = 0;
+            let repRendM = 0, repRendF = 0;
+            let repAsisM = 0, repAsisF = 0;
+
+            data.students.forEach((st) => {
+              const isM = st.gender === 'M';
+              if (isM) matInicialM++; else matInicialF++;
+              if (st.sf === 'Y') {
+                if (isM) retM++; else retF++;
+              } else if (st.sf === 'P') {
+                if (isM) promM++; else promF++;
+              } else if (st.sf === 'R') {
+                if (String(st.observaciones || '').toLowerCase().includes('inasistencia')) {
+                  if (isM) repAsisM++; else repAsisF++;
+                } else {
+                  if (isM) repRendM++; else repRendF++;
+                }
+              }
+            });
+
+            data.stats = {
+              matInicial: { m: matInicialM, f: matInicialF, total: matInicialM + matInicialF },
+              retirados: { m: retM, f: retF, total: retM + retF },
+              matFinal: { m: matInicialM - retM, f: matInicialF - retF, total: (matInicialM - retM) + (matInicialF - retF) },
+              promovidos: { m: promM, f: promF, total: promM + promF },
+              repRendimiento: { m: repRendM, f: repRendF, total: repRendM + repRendF },
+              repInasistencia: { m: repAsisM, f: repAsisF, total: repAsisM + repAsisF },
+              repTotal: { m: repRendM + repAsisM, f: repRendF + repAsisF, total: (repRendM + repAsisM) + (repRendF + repAsisF) }
+            };
+          }
         }
       }
 

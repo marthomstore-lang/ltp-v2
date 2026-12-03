@@ -5,7 +5,7 @@ import { PrintGradeReportModal } from './PrintGradeReportModal';
 import { FinalActaModal } from './FinalActaModal';
 import { PrintPanoramaReportModal } from './PrintPanoramaReportModal';
 import { isStudentRetired, getStudentWithdrawalDate, sortCoursesList, getStudentCourse } from '../utils/course';
-import { roundGrade } from '../utils/gradeCalculations';
+import { roundGrade, isConceptualSubject, numberToConcept, isNearRoundingThreshold } from '../utils/gradeCalculations';
 import { isUserDirective } from '../utils/roles';
 
 interface SubjectGradeDetail {
@@ -17,7 +17,9 @@ interface SubjectGradeDetail {
 interface StudentSubjectPerformance {
   subjectName: string;
   average: number | string;
+  rawAverage?: number | null;
   annualAverage?: number | string;
+  rawAnnualAverage?: number | null;
   status: 'APROBADO' | 'REPROBADO' | 'SIN NOTAS';
   grades: SubjectGradeDetail[];
   sem1?: any;
@@ -36,6 +38,11 @@ export interface StudentData {
   azules: number;
   rojas: number;
   promedioGeneral: number;
+  rawPromedioGeneral?: number | null;
+  promedioSem1?: number | string;
+  rawPromedioSem1?: number | null;
+  promedioSem2?: number | string;
+  rawPromedioSem2?: number | null;
   alerts: { subject: string; grade: number }[];
   subjectGrades: Record<string, StudentSubjectPerformance>;
 }
@@ -48,24 +55,10 @@ export interface CourseSubject {
   maxCount: number;
   percentage: number;
   courseAverage: number;
+  rawCourseAverage?: number | null;
   isConceptual?: boolean;
   conceptAverage?: string;
 }
-
-// HELPERS PARA ASIGNATURAS CONCEPTUALES (RELIGIÓN Y ORIENTACIÓN)
-const isConceptualSubject = (name: string): boolean => {
-  const norm = (name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-  return norm.includes('religion') || norm.includes('orientacion');
-};
-
-const numberToConcept = (val: number | string): string => {
-  const num = typeof val === 'number' ? val : parseFloat(String(val));
-  if (isNaN(num) || num <= 0) return '-';
-  if (num >= 6.0) return 'MB';
-  if (num >= 5.0) return 'B';
-  if (num >= 4.0) return 'S';
-  return 'I';
-};
 
 const getConceptBadgeStyle = (concept: string) => {
   const c = (concept || '').toUpperCase().trim();
@@ -115,6 +108,7 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
   const [selectedCourse, setSelectedCourse] = useState<string>('');
   const [selectedPeriod, setSelectedPeriod] = useState<string>('1er Semestre');
   const [onlyRedGrades, setOnlyRedGrades] = useState<boolean>(false);
+  const [onlyBorderlineGrades, setOnlyBorderlineGrades] = useState<boolean>(false);
 
   // CARGA DINÁMICA DE CURSOS Y ALUMNOS DESDE LA BASE DE DATOS
   const [coursesList, setCoursesList] = useState<string[]>([]);
@@ -236,10 +230,22 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
   // OBTENER EL CURSO SELECCIONADO ACTUALMENTE (EXCLUSIVAMENTE DESDE SUPABASE)
   const currentCourseData = liveCourseData || emptyCourseData(selectedCourse);
 
-  // FILTRADO DE ALUMNOS (SEGÚN "SOLO PROMEDIOS ROJOS (< 4,0)" O CON ALERTAS)
+  // FILTRADO DE ALUMNOS (SEGÚN "SOLO PROMEDIOS ROJOS (< 4,0)" Y AUDITORÍA DE CASOS BORDE .x4/.x5)
+  const isStudentBorderline = (st: StudentData): boolean => {
+    if (isNearRoundingThreshold(st.rawPromedioGeneral) || isNearRoundingThreshold(st.rawPromedioSem1) || isNearRoundingThreshold(st.rawPromedioSem2)) {
+      return true;
+    }
+    return Object.values(st.subjectGrades || {}).some(sg =>
+      !sg.isConceptual && (isNearRoundingThreshold(sg.rawAverage) || isNearRoundingThreshold(sg.rawAnnualAverage) || isNearRoundingThreshold(sg.sem1?.rawAverage) || isNearRoundingThreshold(sg.sem2?.rawAverage))
+    );
+  };
+
   const displayStudents = currentCourseData.students.filter(st => {
-    if (onlyRedGrades) {
-      return st.promedioGeneral < 4.0 || st.rojas > 0 || st.alerts.length > 0;
+    if (onlyRedGrades && !(st.promedioGeneral < 4.0 || st.rojas > 0 || st.alerts.length > 0)) {
+      return false;
+    }
+    if (onlyBorderlineGrades && !isStudentBorderline(st)) {
+      return false;
     }
     return true;
   });
@@ -376,6 +382,20 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
             ⚠️ Solo Promedios Rojos (&lt; 4,0)
           </label>
 
+          {/* CHECKBOX AUDITORÍA CASOS BORDE (.x4 / .x5) */}
+          <label
+            style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', fontWeight: 700, color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', padding: '0.3rem 0.65rem', borderRadius: '8px', cursor: 'pointer' }}
+            title="Filtrar alumnos cuyos promedios exactos están cerca de un límite de aproximación (.x4 / .x5)"
+          >
+            <input
+              type="checkbox"
+              checked={onlyBorderlineGrades}
+              onChange={e => setOnlyBorderlineGrades(e.target.checked)}
+              style={{ width: '15px', height: '15px', accentColor: '#d97706', cursor: 'pointer' }}
+            />
+            🔍 Casos Borde (.x4/.x5)
+          </label>
+
         </div>
 
         {/* BOTONES DERECHA */}
@@ -444,7 +464,10 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
         
         {/* TARJETA 1: PROMEDIO DEL CURSO */}
-        <div style={{ background: '#ffffff', padding: '1.1rem 1.25rem', borderRadius: '14px', border: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', gap: '1rem', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' }}>
+        <div
+          style={{ background: '#ffffff', padding: '1.1rem 1.25rem', borderRadius: '14px', border: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', gap: '1rem', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' }}
+          title={(currentCourseData as any).rawPromedioCurso ? `Exacto: ${Number((currentCourseData as any).rawPromedioCurso).toFixed(2)} → Aprox. Decreto 67: ${roundGrade(currentCourseData.promedioCurso).toFixed(1)}` : undefined}
+        >
           <div style={{ background: '#4f46e5', color: '#ffffff', width: '46px', height: '46px', borderRadius: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <BarChart3 size={24} />
           </div>
@@ -579,7 +602,15 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
                           </span>
                         );
                       })() : (
-                        <span style={{ color: sub.courseAverage >= 6.0 ? '#16a34a' : sub.courseAverage >= 5.0 ? '#2563eb' : sub.courseAverage > 0 ? '#dc2626' : '#64748b' }}>
+                        <span
+                          style={{
+                            color: sub.courseAverage >= 6.0 ? '#16a34a' : sub.courseAverage >= 5.0 ? '#2563eb' : sub.courseAverage > 0 ? '#dc2626' : '#64748b',
+                            background: isNearRoundingThreshold(sub.rawCourseAverage) ? '#fef9c3' : 'transparent',
+                            padding: isNearRoundingThreshold(sub.rawCourseAverage) ? '0.1rem 0.35rem' : undefined,
+                            borderRadius: '6px'
+                          }}
+                          title={sub.rawCourseAverage ? `Exacto: ${sub.rawCourseAverage.toFixed(2)} → Aprox. Decreto 67: ${roundGrade(sub.courseAverage).toFixed(1)}${isNearRoundingThreshold(sub.rawCourseAverage) ? ' (Caso borde .x4/.x5)' : ''}` : undefined}
+                        >
                           {sub.courseAverage > 0 ? roundGrade(sub.courseAverage).toFixed(1) : '-'}
                         </span>
                       )}
@@ -610,8 +641,10 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
                 </tr>
               </thead>
               <tbody>
-                {displayStudents.map((st) => (
-                  <tr key={st.id} style={{ borderBottom: '1px solid #f8fafc' }}>
+                {displayStudents.map((st) => {
+                  const stBorder = isNearRoundingThreshold(st.rawPromedioGeneral);
+                  return (
+                  <tr key={st.id} style={{ borderBottom: '1px solid #f8fafc', background: stBorder && onlyBorderlineGrades ? '#fefce8' : 'transparent' }}>
                     <td style={{ padding: '0.75rem 0.4rem', textAlign: 'center', fontWeight: 700, color: '#64748b' }}>{st.number}</td>
                     <td style={{ padding: '0.75rem 0.6rem', fontWeight: 700, color: '#1e293b' }}>
                       <button
@@ -623,7 +656,10 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
                     </td>
                     <td style={{ padding: '0.75rem 0.4rem', textAlign: 'center', fontWeight: 800, color: '#2563eb' }}>{st.azules}</td>
                     <td style={{ padding: '0.75rem 0.4rem', textAlign: 'center', fontWeight: 800, color: '#dc2626' }}>{st.rojas}</td>
-                    <td style={{ padding: '0.75rem 0.4rem', textAlign: 'center', fontWeight: 800, fontSize: '0.95rem', color: st.promedioGeneral >= 5.5 ? '#16a34a' : st.promedioGeneral >= 4.0 ? '#2563eb' : st.promedioGeneral > 0 ? '#dc2626' : '#64748b' }}>
+                    <td
+                      style={{ padding: '0.75rem 0.4rem', textAlign: 'center', fontWeight: 800, fontSize: '0.95rem', color: st.promedioGeneral >= 5.5 ? '#16a34a' : st.promedioGeneral >= 4.0 ? '#2563eb' : st.promedioGeneral > 0 ? '#dc2626' : '#64748b', background: stBorder ? '#fef9c3' : 'transparent' }}
+                      title={st.rawPromedioGeneral ? `Exacto: ${st.rawPromedioGeneral.toFixed(2)} → Aprox. Decreto 67: ${roundGrade(st.promedioGeneral).toFixed(1)}${stBorder ? ' (Caso borde .x4/.x5)' : ''}` : undefined}
+                    >
                       {st.promedioGeneral > 0 ? roundGrade(st.promedioGeneral).toFixed(1) : '-'}
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem' }}>
@@ -646,7 +682,8 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -794,13 +831,21 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
 
                       const numAvg = typeof avgVal === 'number' ? avgVal : parseFloat(String(avgVal));
                       const isRed = !isNaN(numAvg) && numAvg < 4.0;
+                      const sgBorder = isNearRoundingThreshold(perf?.rawAverage);
                       return (
-                        <td key={sIdx} style={{ padding: '0.7rem 0.4rem', textAlign: 'center', fontWeight: 700, color: isRed || retired ? '#dc2626' : '#1e293b', textDecoration: retired ? 'line-through' : 'none' }}>
+                        <td
+                          key={sIdx}
+                          style={{ padding: '0.7rem 0.4rem', textAlign: 'center', fontWeight: 700, color: isRed || retired ? '#dc2626' : '#1e293b', background: sgBorder ? '#fef9c3' : 'transparent', textDecoration: retired ? 'line-through' : 'none' }}
+                          title={perf?.rawAverage ? `Exacto: ${perf.rawAverage.toFixed(2)} → Aprox. Decreto 67: ${roundGrade(numAvg).toFixed(1)}${sgBorder ? ' (Caso borde .x4/.x5)' : ''}` : undefined}
+                        >
                           {typeof avgVal === 'number' ? roundGrade(avgVal).toFixed(1) : avgVal}
                         </td>
                       );
                     })}
-                    <td style={{ padding: '0.7rem 0.5rem', textAlign: 'center', fontWeight: 800, fontSize: '0.95rem', background: retired ? '#fee2e2' : '#f8fafc', color: retired ? '#dc2626' : (st.promedioGeneral >= 6.0 ? '#16a34a' : st.promedioGeneral >= 4.0 ? '#2563eb' : st.promedioGeneral > 0 ? '#dc2626' : '#64748b'), textDecoration: retired ? 'line-through' : 'none' }}>
+                    <td
+                      style={{ padding: '0.7rem 0.5rem', textAlign: 'center', fontWeight: 800, fontSize: '0.95rem', background: retired ? '#fee2e2' : (isNearRoundingThreshold(st.rawPromedioGeneral) ? '#fef9c3' : '#f8fafc'), color: retired ? '#dc2626' : (st.promedioGeneral >= 6.0 ? '#16a34a' : st.promedioGeneral >= 4.0 ? '#2563eb' : st.promedioGeneral > 0 ? '#dc2626' : '#64748b'), textDecoration: retired ? 'line-through' : 'none' }}
+                      title={st.rawPromedioGeneral ? `Exacto: ${st.rawPromedioGeneral.toFixed(2)} → Aprox. Decreto 67: ${roundGrade(st.promedioGeneral).toFixed(1)}${isNearRoundingThreshold(st.rawPromedioGeneral) ? ' (Caso borde .x4/.x5)' : ''}` : undefined}
+                    >
                       {st.promedioGeneral > 0 ? roundGrade(st.promedioGeneral).toFixed(1) : '-'}
                     </td>
                   </tr>
@@ -839,9 +884,17 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
 
             {/* CAJA DE RESUMEN: PROMEDIO GENERAL, AZULES, ROJAS */}
             <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1rem 1.5rem', display: 'flex', justifyContent: 'space-around', alignItems: 'center', marginBottom: '1.5rem' }}>
-              <div style={{ textAlign: 'center' }}>
+              <div
+                style={{ textAlign: 'center' }}
+                title={selectedStudentModal.rawPromedioGeneral ? `Exacto: ${selectedStudentModal.rawPromedioGeneral.toFixed(2)} → Aprox. Decreto 67: ${roundGrade(selectedStudentModal.promedioGeneral).toFixed(1)}` : undefined}
+              >
                 <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>PROMEDIO GENERAL</div>
                 <div style={{ fontSize: '1.75rem', fontWeight: 800, color: '#2563eb' }}>{roundGrade(selectedStudentModal.promedioGeneral).toFixed(1)}</div>
+                {selectedStudentModal.rawPromedioGeneral && (
+                  <div style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: 600 }}>
+                    Exacto: {selectedStudentModal.rawPromedioGeneral.toFixed(2)}
+                  </div>
+                )}
               </div>
 
               <div style={{ textAlign: 'center' }}>
@@ -1306,7 +1359,10 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
                                   <span style={{ color: '#94a3b8' }}>-</span>
                                 )
                               ) : (
-                                <span style={{ color: avgColor }}>
+                                <span
+                                  style={{ color: avgColor }}
+                                  title={(st as any).rawAverage ? `Exacto: ${Number((st as any).rawAverage).toFixed(2)} → Aprox. Decreto 67: ${typeof st.average === 'number' ? roundGrade(st.average).toFixed(1) : st.average}` : undefined}
+                                >
                                   {typeof st.average === 'number' ? roundGrade(st.average).toFixed(1) : st.average}
                                 </span>
                               )}
@@ -1400,9 +1456,9 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
               const nVals: Record<string, number | string> = {};
               
               for (let i = 1; i <= 10; i++) {
-                const foundGrade = gradesArr.find(g => g.label.toLowerCase() === `nota ${i}` || g.label.toLowerCase() === `n${i}`);
-                const rawVal = foundGrade ? foundGrade.value : (i <= gradesArr.length ? gradesArr[i - 1]?.value || '-' : '-');
-                nVals[`n${i}`] = isConceptSub ? (foundGrade?.concept || (rawVal !== '-' ? numberToConcept(rawVal) : '-')) : rawVal;
+                const gradeItem = gradesArr[i - 1];
+                const rawVal = gradeItem ? gradeItem.value : '-';
+                nVals[`n${i}`] = isConceptSub ? (gradeItem?.concept || (rawVal !== '-' ? numberToConcept(rawVal) : '-')) : rawVal;
               }
 
               const effAvg = isConceptSub

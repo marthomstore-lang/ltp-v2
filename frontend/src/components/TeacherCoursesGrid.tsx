@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { LayoutGrid, List, BookOpen, Star, AlertTriangle, ArrowRight, Calendar, UserCheck, Search, Filter, MessageSquare, Users, CalendarDays, Award, TrendingUp } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getStudentCourse, sortCoursesList } from '../utils/course';
-import { roundGrade } from '../utils/gradeCalculations';
+import { roundGrade, calculateAverage, isConceptualSubject } from '../utils/gradeCalculations';
 import { isUserDirective } from '../utils/roles';
 import { CourseMessageModal } from './CourseMessageModal';
 import { CourseSupportModal } from './CourseSupportModal';
@@ -249,6 +249,7 @@ export const TeacherCoursesGrid: React.FC<TeacherCoursesGridProps> = ({ onSelect
     const nCourse = normalizeStr(card.courseName);
     if (card.isHomeroom) {
       const courseRows = averagesSummary.filter(row => {
+        if (isConceptualSubject(row.subject_name)) return false;
         const rC = normalizeStr(row.course_name);
         return rC === nCourse || rC.includes(nCourse) || nCourse.includes(rC);
       });
@@ -258,9 +259,9 @@ export const TeacherCoursesGrid: React.FC<TeacherCoursesGridProps> = ({ onSelect
       const s2Vals = courseRows.map(r => parseFloat(r.avg_s2)).filter(v => !isNaN(v) && v > 0);
       const anVals = courseRows.map(r => parseFloat(r.avg_anual)).filter(v => !isNaN(v) && v > 0);
 
-      const avgS1 = s1Vals.length > 0 ? roundGrade(s1Vals.reduce((a, b) => a + b, 0) / s1Vals.length) : null;
-      const avgS2 = s2Vals.length > 0 ? roundGrade(s2Vals.reduce((a, b) => a + b, 0) / s2Vals.length) : null;
-      const avgAnual = anVals.length > 0 ? roundGrade(anVals.reduce((a, b) => a + b, 0) / anVals.length) : null;
+      const avgS1 = calculateAverage(s1Vals);
+      const avgS2 = calculateAverage(s2Vals);
+      const avgAnual = calculateAverage(anVals);
       return { avgS1, avgS2, avgAnual, totalStudents: courseRows[0]?.total_students || 0 };
     }
 
@@ -293,7 +294,7 @@ export const TeacherCoursesGrid: React.FC<TeacherCoursesGridProps> = ({ onSelect
     let evaluatedCards = 0;
 
     filteredCards.forEach(c => {
-      if (c.isHomeroom) return;
+      if (c.isHomeroom || isConceptualSubject(c.subjectName)) return;
       const avgs = getCardAverages(c);
       if (avgs.avgS1) s1List.push(avgs.avgS1);
       if (avgs.avgS2) s2List.push(avgs.avgS2);
@@ -303,9 +304,12 @@ export const TeacherCoursesGrid: React.FC<TeacherCoursesGridProps> = ({ onSelect
       }
     });
 
-    const teacherS1 = s1List.length > 0 ? roundGrade(s1List.reduce((a, b) => a + b, 0) / s1List.length).toFixed(1) : null;
-    const teacherS2 = s2List.length > 0 ? roundGrade(s2List.reduce((a, b) => a + b, 0) / s2List.length).toFixed(1) : null;
-    const teacherAnual = anList.length > 0 ? roundGrade(anList.reduce((a, b) => a + b, 0) / anList.length).toFixed(1) : null;
+    const teacherS1Avg = calculateAverage(s1List);
+    const teacherS2Avg = calculateAverage(s2List);
+    const teacherAnualAvg = calculateAverage(anList);
+    const teacherS1 = teacherS1Avg !== null ? teacherS1Avg.toFixed(1) : null;
+    const teacherS2 = teacherS2Avg !== null ? teacherS2Avg.toFixed(1) : null;
+    const teacherAnual = teacherAnualAvg !== null ? teacherAnualAvg.toFixed(1) : null;
 
     return {
       teacherS1,
