@@ -1,12 +1,34 @@
 import React from 'react';
 import { PAUTA_PEDAGOGICA_INDICADORES, PAUTA_SOCIAL_INDICADORES, getChileanDateComponents, formatChileDate } from './MineducConstants';
 
-export const MineducPrintStyles: React.FC = () => (
+export interface MineducPrintStylesProps {
+  paperCssSize?: string;
+  paperSize?: string;
+  orientation?: string;
+  marginCss?: string;
+  scalePercent?: number;
+}
+
+export const MineducPrintStyles: React.FC<MineducPrintStylesProps> = ({
+  paperCssSize,
+  paperSize = 'letter',
+  orientation = 'portrait',
+  marginCss = '12mm 15mm 15mm 15mm',
+  scalePercent = 100
+}) => {
+  const resolvedCssSize =
+    paperCssSize ||
+    (paperSize === 'legal'
+      ? orientation === 'landscape'
+        ? '330mm 216mm'
+        : '216mm 330mm'
+      : `${paperSize} ${orientation}`);
+  return (
   <style>{`
     @media print {
       @page {
-        size: letter portrait;
-        margin: 12mm 15mm 15mm 15mm;
+        size: ${resolvedCssSize};
+        margin: ${marginCss};
       }
       *, *::before, *::after {
         box-sizing: border-box;
@@ -46,6 +68,7 @@ export const MineducPrintStyles: React.FC = () => (
         min-height: 0 !important;
         overflow: visible !important;
         margin: 0 !important;
+        margin-left: 0 !important;
         padding: 0 !important;
         background: transparent !important;
         box-shadow: none !important;
@@ -65,10 +88,12 @@ export const MineducPrintStyles: React.FC = () => (
         border-radius: 0 !important;
         background: #ffffff !important;
         overflow: visible !important;
+        zoom: ${scalePercent / 100} !important;
       }
+      thead { display: table-header-group !important; }
+      tr, .avoid-break { page-break-inside: avoid !important; break-inside: avoid !important; }
       .no-print { display: none !important; }
       .page-break { page-break-after: always !important; break-after: page !important; }
-      .avoid-break { page-break-inside: avoid !important; break-inside: avoid !important; }
       .break-after-avoid { page-break-after: avoid !important; break-after: avoid !important; }
       p, div, td, th {
         orphans: 3;
@@ -257,7 +282,8 @@ export const MineducPrintStyles: React.FC = () => (
       letter-spacing: 0.04em;
     }
   `}</style>
-);
+  );
+};
 
 // =============================================================================
 // 1. PLANTILLA: CERTIFICADO SIMCE NEEP

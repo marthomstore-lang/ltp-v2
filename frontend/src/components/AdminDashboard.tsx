@@ -2917,7 +2917,7 @@ export const AdminDashboard: React.FC = () => {
             )}
 
             {activeTab !== 'home' && activeTab !== 'audit' && !canEdit(activeTab) && (
-              <div style={{
+              <div className="no-print" style={{
                 background: 'linear-gradient(90deg, #eff6ff 0%, #dbeafe 100%)',
                 border: '1.5px solid #93c5fd',
                 color: '#1e3a8a',

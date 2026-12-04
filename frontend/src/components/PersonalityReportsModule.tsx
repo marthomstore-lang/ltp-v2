@@ -24,6 +24,8 @@ import {
   getQualifierStyle
 } from '../utils/personalityIndicators';
 import { getStudentCourse, isStudentRetired, sortCoursesList, getStudentYear } from '../utils/course';
+import { PrintConfigToolbar } from './PrintConfigToolbar';
+import { usePrintConfig, getPaperDimensionsCss, getMarginCss } from '../utils/printSettings';
 
 interface PersonalityReportsModuleProps {
   token: string;
@@ -63,6 +65,98 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [printMode, setPrintMode] = useState<'single' | 'all'>('single');
   const [semesterView, setSemesterView] = useState<'all' | 'sem1' | 'sem2'>('all');
+
+  // Configuración persistente de hoja e impresión (Papel, Márgenes, Escala, Densidad)
+  const [printConfig, updatePrintConfig, resetPrintConfig] = usePrintConfig('personality_home', {
+    paperSize: 'letter',
+    orientation: 'portrait',
+    marginPreset: 'normal',
+    scalePercent: 95,
+    density: 'compact',
+    keepSectionsTogether: true,
+    showOuterBorder: false
+  });
+  const paperDim = getPaperDimensionsCss(printConfig.paperSize, printConfig.orientation);
+  const marginCss = getMarginCss(printConfig.marginPreset);
+
+  const densityStyles = useMemo(() => {
+    if (printConfig.density === 'compact') {
+      return {
+        headerMarginBottom: '0.35rem',
+        cardPadding: '0.4rem 0.7rem',
+        cardMarginBottom: '0.45rem',
+        scalePadding: '0.28rem 0.65rem',
+        scaleMarginBottom: '0.45rem',
+        ambitoGap: '0.45rem',
+        ambitoPadding: '0.26rem 0.55rem',
+        ambitoFontSize: '0.7rem',
+        thPadding: '0.22rem 0.5rem',
+        thSemPadding: '0.22rem 0.25rem',
+        sectionPadding: '0.22rem 0.5rem',
+        sectionFontSize: '0.71rem',
+        cellPadding: '0.18rem 0.48rem',
+        semCellPadding: '0.12rem 0.2rem',
+        fontSize: '0.68rem',
+        oaFontSize: '0.65rem',
+        lineHeight: 1.24,
+        colWidth: '58px',
+        badgeFontSize: '0.68rem',
+        obsMarginTop: '0.45rem',
+        signaturesMarginTop: '1.15rem',
+        signatureHeight: '26px'
+      };
+    }
+    if (printConfig.density === 'comfortable') {
+      return {
+        headerMarginBottom: '0.85rem',
+        cardPadding: '0.75rem 1.15rem',
+        cardMarginBottom: '1rem',
+        scalePadding: '0.55rem 0.9rem',
+        scaleMarginBottom: '1rem',
+        ambitoGap: '1.1rem',
+        ambitoPadding: '0.45rem 0.85rem',
+        ambitoFontSize: '0.8rem',
+        thPadding: '0.36rem 0.65rem',
+        thSemPadding: '0.36rem 0.4rem',
+        sectionPadding: '0.42rem 0.7rem',
+        sectionFontSize: '0.79rem',
+        cellPadding: '0.38rem 0.7rem',
+        semCellPadding: '0.22rem',
+        fontSize: '0.76rem',
+        oaFontSize: '0.74rem',
+        lineHeight: 1.38,
+        colWidth: '85px',
+        badgeFontSize: '0.74rem',
+        obsMarginTop: '0.75rem',
+        signaturesMarginTop: '2.2rem',
+        signatureHeight: '36px'
+      };
+    }
+    return {
+      headerMarginBottom: '0.55rem',
+      cardPadding: '0.55rem 0.9rem',
+      cardMarginBottom: '0.65rem',
+      scalePadding: '0.4rem 0.75rem',
+      scaleMarginBottom: '0.65rem',
+      ambitoGap: '0.7rem',
+      ambitoPadding: '0.34rem 0.7rem',
+      ambitoFontSize: '0.74rem',
+      thPadding: '0.28rem 0.55rem',
+      thSemPadding: '0.28rem 0.35rem',
+      sectionPadding: '0.3rem 0.6rem',
+      sectionFontSize: '0.74rem',
+      cellPadding: '0.26rem 0.58rem',
+      semCellPadding: '0.16rem',
+      fontSize: '0.72rem',
+      oaFontSize: '0.69rem',
+      lineHeight: 1.3,
+      colWidth: '72px',
+      badgeFontSize: '0.71rem',
+      obsMarginTop: '0.55rem',
+      signaturesMarginTop: '1.6rem',
+      signatureHeight: '30px'
+    };
+  }, [printConfig.density]);
 
   // Datos editables de encabezado / firmas
   const [teacherInput, setTeacherInput] = useState<string>('Educador(a) / Profesor(a) Jefe');
@@ -465,17 +559,23 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
         /* Estilos compactos y optimizados de impresion institucional MINEDUC */
         @media print {
           @page {
-            size: letter portrait;
-            margin: 0.8cm 1cm 0.8cm 1cm;
+            size: ${paperDim.cssSize};
+            margin: ${marginCss};
           }
           body, html {
             background: #ffffff !important;
             height: auto !important;
             overflow: visible !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100% !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
-          .app-sidebar, .sidebar, .header, .nav, .app-header, .no-print, .tab-buttons, .admin-sidebar, .header-container, .top-bar, .mobile-top-bar, .mobile-top-bar-left, .mobile-top-bar-center, .mobile-top-bar-right, header, nav, aside {
+          .app-sidebar, .sidebar, .header, .nav, .app-header, .no-print, .no-print *,
+          .tab-buttons, .admin-sidebar, .header-container, .top-bar,
+          .mobile-top-bar, .mobile-top-bar-left, .mobile-top-bar-center, .mobile-top-bar-right,
+          header, nav, aside, .swal2-container {
             display: none !important;
             visibility: hidden !important;
             height: 0 !important;
@@ -485,55 +585,73 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
             overflow: hidden !important;
             opacity: 0 !important;
           }
-          #root, .app-container, .main-content, .dashboard-container, .dashboard-layout, .module-wrapper, .admin-layout, .admin-content {
+          #root, .app-container, .main-content, .main-content.sidebar-collapsed,
+          .dashboard-container, .dashboard-layout, .module-wrapper, .admin-layout, .admin-content {
             display: block !important;
+            position: static !important;
             height: auto !important;
+            min-height: 0 !important;
             overflow: visible !important;
             margin: 0 !important;
+            margin-left: 0 !important;
             padding: 0 !important;
             width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            background: #ffffff !important;
           }
           .personality-print-area {
             display: block !important;
             width: 100% !important;
+            max-width: 100% !important;
             margin: 0 !important;
             padding: 0 !important;
           }
           .personality-printable-sheet {
             page-break-after: always !important;
             break-after: page !important;
-            margin: 0 0 1rem 0 !important;
-            padding: 0.5rem !important;
-            border: none !important;
+            margin: 0 !important;
+            padding: ${printConfig.showOuterBorder ? '0.4rem' : '0'} !important;
+            border: ${printConfig.showOuterBorder ? '1.5px solid #0f172a' : 'none'} !important;
+            border-radius: 0 !important;
             box-shadow: none !important;
-            font-size: 10pt !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            box-sizing: border-box !important;
+            zoom: ${printConfig.scalePercent / 100} !important;
+            overflow: visible !important;
           }
-          .personality-header-box {
-            margin-bottom: 0.35rem !important;
+          .personality-printable-sheet:last-child {
+            page-break-after: auto !important;
+            break-after: auto !important;
           }
-          .personality-student-card {
-            padding: 0.45rem 0.75rem !important;
-            margin-bottom: 0.45rem !important;
+          .personality-ambito-block {
+            break-inside: auto !important;
+            page-break-inside: auto !important;
           }
-          .personality-scale-box {
-            padding: 0.35rem 0.65rem !important;
-            margin-bottom: 0.45rem !important;
-          }
-          table {
+          .personality-table {
+            width: 100% !important;
             page-break-inside: auto !important;
             border-collapse: collapse !important;
-            margin-bottom: 0.4rem !important;
+          }
+          .personality-ambito-thead {
+            display: table-header-group !important;
+          }
+          .personality-section-tbody.keep-together {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+          .personality-section-header-row {
+            page-break-after: avoid !important;
+            break-after: avoid !important;
           }
           tr {
             page-break-inside: avoid !important;
-            page-break-after: auto !important;
+            break-inside: avoid !important;
           }
-          th, td {
-            padding: 0.22rem 0.45rem !important;
-            font-size: 0.72rem !important;
-          }
-          thead {
-            display: table-header-group !important;
+          .personality-footer-block {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
           }
           .print-badge-cell {
             display: inline-block !important;
@@ -546,12 +664,6 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
           }
           .interactive-observations-input {
             display: none !important;
-          }
-          .personality-signatures {
-            margin-top: 1.4rem !important;
-          }
-          .personality-signature-line {
-            height: 28px !important;
           }
         }
         @media screen {
@@ -1082,6 +1194,18 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                 </button>
               </div>
             </div>
+
+            {/* CONFIGURACIÓN DE HOJA E IMPRESIÓN PERSISTENTE */}
+            <PrintConfigToolbar
+              config={printConfig}
+              onChange={updatePrintConfig}
+              onReset={resetPrintConfig}
+              allowOrientationChange={true}
+              showDensity={true}
+              showSectionKeepToggle={true}
+              showBorderToggle={true}
+              reportTitle="Configurar Hoja del Informe al Hogar / Personalidad"
+            />
           </>
         )}
       </div>
@@ -1444,6 +1568,8 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
               ? customCourseLabel || getStudentCourse(st) || selectedCourse || currentTemplate.shortLabel
               : evalData.customCourseLabel || getStudentCourse(st) || selectedCourse || currentTemplate.shortLabel;
 
+            const semColCount = semesterView === 'all' ? 2 : 1;
+
             return (
               <div
                 key={st.id || idx}
@@ -1452,85 +1578,88 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                   background: '#ffffff',
                   border: '2px solid #0f172a',
                   borderRadius: '12px',
-                  padding: '1.25rem',
-                  marginBottom: '1.25rem',
+                  padding: '1.15rem',
+                  margin: '0 auto 1.25rem auto',
+                  maxWidth: `${paperDim.widthMm}mm`,
+                  width: '100%',
+                  boxSizing: 'border-box',
                   boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.08)',
                   fontFamily: 'Arial, sans-serif',
                   color: '#0f172a'
                 }}
               >
                 {/* ENCABEZADO CON LOGOS OFICIALES */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', marginBottom: '0.5rem' }}>
-                  <div style={{ width: '115px' }}>
+                <div className="personality-header-box" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem', marginBottom: densityStyles.headerMarginBottom }}>
+                  <div style={{ width: '95px', flexShrink: 0 }}>
                     <img
                       src="/images/logo_mineduc.jpg"
                       alt="MINEDUC"
-                      style={{ maxHeight: '48px', maxWidth: '115px', objectFit: 'contain' }}
+                      style={{ maxHeight: '42px', maxWidth: '95px', objectFit: 'contain' }}
                     />
                   </div>
 
                   <div style={{ flex: 1, textAlign: 'center' }}>
-                    <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#004b87', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    <div style={{ fontSize: '0.66rem', fontWeight: 800, color: '#004b87', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
                       REPÚBLICA DE CHILE • MINISTERIO DE EDUCACIÓN
                     </div>
-                    <div style={{ fontSize: '1.02rem', fontWeight: 900, color: '#1e293b', textTransform: 'uppercase' }}>
+                    <div style={{ fontSize: '0.94rem', fontWeight: 900, color: '#1e293b', textTransform: 'uppercase', lineHeight: 1.15 }}>
                       LICEO TÉCNICO PROFESIONAL CAMPANARIO MARCOS DELUCCHI FONCK
                     </div>
-                    <div style={{ fontSize: '0.96rem', fontWeight: 900, color: '#004b87', textTransform: 'uppercase', marginTop: '2px' }}>
+                    <div style={{ fontSize: '0.84rem', fontWeight: 900, color: '#004b87', textTransform: 'uppercase', marginTop: '2px', lineHeight: 1.15 }}>
                       {currentTemplate.reportTitle} — AÑO ESCOLAR {selectedYear}
                     </div>
-                    <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
+                    <div style={{ fontSize: '0.73rem', fontWeight: 700, color: '#475569' }}>
                       {currentTemplate.levelLabel} • RBD: 3941-1
                     </div>
                   </div>
 
-                  <div style={{ width: '115px', display: 'flex', justifyContent: 'flex-end' }}>
+                  <div style={{ width: '95px', flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
                     <img
                       src="/images/logo_liceo.png"
                       alt="Insignia LTP"
-                      style={{ maxHeight: '52px', maxWidth: '75px', objectFit: 'contain' }}
+                      style={{ maxHeight: '46px', maxWidth: '68px', objectFit: 'contain' }}
                     />
                   </div>
                 </div>
 
                 {/* FRANJA BICOLOR */}
-                <div style={{ display: 'flex', height: '3.5px', width: '100%', marginBottom: '1rem' }}>
+                <div style={{ display: 'flex', height: '3px', width: '100%', marginBottom: densityStyles.cardMarginBottom }}>
                   <div style={{ flex: '0 0 65%', background: '#004b87' }}></div>
                   <div style={{ flex: '0 0 35%', background: '#e2211c' }}></div>
                 </div>
 
                 {/* FICHA DEL ALUMNO */}
-                <div style={{
+                <div className="personality-student-card" style={{
                   background: '#f8fafc',
                   border: '1px solid #cbd5e1',
                   borderRadius: '8px',
-                  padding: '0.75rem 1.15rem',
-                  marginBottom: '1rem',
+                  padding: densityStyles.cardPadding,
+                  marginBottom: densityStyles.cardMarginBottom,
                   display: 'grid',
                   gridTemplateColumns: '2fr 1fr 1fr',
-                  gap: '0.75rem',
-                  fontSize: '0.82rem'
+                  gap: '0.65rem',
+                  fontSize: '0.78rem'
                 }}>
                   <div>
-                    <span style={{ color: '#64748b', fontSize: '0.7rem', fontWeight: 700, display: 'block' }}>ESTUDIANTE</span>
-                    <strong style={{ fontSize: '0.95rem', color: '#0f172a', textTransform: 'uppercase' }}>
+                    <span style={{ color: '#64748b', fontSize: '0.66rem', fontWeight: 700, display: 'block' }}>ESTUDIANTE</span>
+                    <strong style={{ fontSize: '0.88rem', color: '#0f172a', textTransform: 'uppercase' }}>
                       {displayStudentName}
                     </strong>
                   </div>
                   <div>
-                    <span style={{ color: '#64748b', fontSize: '0.7rem', fontWeight: 700, display: 'block' }}>RUN / RUT</span>
-                    <strong style={{ fontSize: '0.9rem', color: '#0f172a' }}>{displayStudentRun}</strong>
+                    <span style={{ color: '#64748b', fontSize: '0.66rem', fontWeight: 700, display: 'block' }}>RUN / RUT</span>
+                    <strong style={{ fontSize: '0.84rem', color: '#0f172a' }}>{displayStudentRun}</strong>
                   </div>
                   <div>
-                    <span style={{ color: '#64748b', fontSize: '0.7rem', fontWeight: 700, display: 'block' }}>CURSO / NIVEL</span>
-                    <strong style={{ fontSize: '0.9rem', color: '#4f46e5' }}>{displayCourseName}</strong>
+                    <span style={{ color: '#64748b', fontSize: '0.66rem', fontWeight: 700, display: 'block' }}>CURSO / NIVEL</span>
+                    <strong style={{ fontSize: '0.84rem', color: '#4f46e5' }}>{displayCourseName}</strong>
                   </div>
                 </div>
 
                 {/* ESCALA DE EVALUACIÓN OFICIAL */}
-                <div style={{
-                  marginBottom: '1rem',
-                  padding: '0.55rem 0.9rem',
+                <div className="personality-scale-box" style={{
+                  marginBottom: densityStyles.scaleMarginBottom,
+                  padding: densityStyles.scalePadding,
                   background: '#f1f5f9',
                   borderRadius: '8px',
                   border: '1px solid #cbd5e1',
@@ -1538,19 +1667,19 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                   flexWrap: 'wrap',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: '0.5rem',
-                  fontSize: '0.76rem'
+                  gap: '0.45rem',
+                  fontSize: '0.72rem'
                 }}>
                   <strong style={{ color: '#0f172a', textTransform: 'uppercase' }}>
                     Escala de Evaluación (Calificadores):
                   </strong>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
                     {currentTemplate.scale.map(sc => (
-                      <span key={sc.code} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                      <span key={sc.code} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
                         <strong style={{
                           background: sc.bgColor,
                           color: sc.color,
-                          padding: '1px 7px',
+                          padding: '1px 6px',
                           borderRadius: '4px',
                           border: `1px solid ${sc.color}`
                         }}>
@@ -1564,41 +1693,64 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
 
                 {/* TABLA DE ÁMBITOS, NÚCLEOS / DIMENSIONES E INDICADORES */}
                 {currentTemplate.ambitos.map((ambito, ambIdx) => (
-                  <div key={ambIdx} style={{ marginBottom: '1.1rem' }}>
-                    {ambito.ambitoTitle && (
-                      <div style={{
-                        background: '#1e1b4b',
-                        color: '#ffffff',
-                        padding: '0.45rem 0.85rem',
-                        fontSize: '0.8rem',
-                        fontWeight: 900,
-                        letterSpacing: '0.4px',
-                        textTransform: 'uppercase',
-                        borderRadius: '6px 6px 0 0'
-                      }}>
-                        {ambito.ambitoTitle}
-                      </div>
-                    )}
-
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem', marginBottom: '0.65rem' }}>
-                      <thead>
+                  <div key={ambIdx} className="personality-ambito-block" style={{ marginBottom: densityStyles.ambitoGap }}>
+                    <table className="personality-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: densityStyles.fontSize, tableLayout: 'fixed' }}>
+                      <colgroup>
+                        <col />
+                        {(semesterView === 'all' || semesterView === 'sem1') && <col style={{ width: densityStyles.colWidth }} />}
+                        {(semesterView === 'all' || semesterView === 'sem2') && <col style={{ width: densityStyles.colWidth }} />}
+                      </colgroup>
+                      <thead className="personality-ambito-thead">
+                        {ambito.ambitoTitle && (
+                          <tr>
+                            <th
+                              colSpan={semColCount + 1}
+                              style={{
+                                background: '#1e1b4b',
+                                color: '#ffffff',
+                                padding: densityStyles.ambitoPadding,
+                                fontSize: densityStyles.ambitoFontSize,
+                                fontWeight: 900,
+                                letterSpacing: '0.4px',
+                                textTransform: 'uppercase',
+                                textAlign: 'left',
+                                border: '1px solid #1e1b4b'
+                              }}
+                            >
+                              {ambito.ambitoTitle}
+                            </th>
+                          </tr>
+                        )}
                         <tr style={{ background: '#004b87', color: '#ffffff' }}>
-                          <th style={{ padding: '0.32rem 0.6rem', textAlign: 'left', border: '1px solid #cbd5e1' }}>
+                          <th style={{ padding: densityStyles.thPadding, textAlign: 'left', border: '1px solid #cbd5e1' }}>
                             {ambito.ambitoTitle ? 'Núcleo / Indicadores de Evaluación' : 'Área / Indicadores de Evaluación'}
                           </th>
                           {(semesterView === 'all' || semesterView === 'sem1') && (
-                            <th style={{ padding: '0.32rem 0.4rem', textAlign: 'center', border: '1px solid #cbd5e1', width: '85px' }}>1er Sem</th>
+                            <th style={{ padding: densityStyles.thSemPadding, textAlign: 'center', border: '1px solid #cbd5e1' }}>1er Sem</th>
                           )}
                           {(semesterView === 'all' || semesterView === 'sem2') && (
-                            <th style={{ padding: '0.32rem 0.4rem', textAlign: 'center', border: '1px solid #cbd5e1', width: '85px' }}>2do Sem</th>
+                            <th style={{ padding: densityStyles.thSemPadding, textAlign: 'center', border: '1px solid #cbd5e1' }}>2do Sem</th>
                           )}
                         </tr>
                       </thead>
-                      <tbody>
-                        {ambito.sections.map((section, secIdx) => (
-                          <React.Fragment key={secIdx}>
-                            <tr style={{ background: '#e2e8f0' }}>
-                              <td colSpan={3} style={{ padding: '0.42rem 0.7rem', fontWeight: 800, color: '#0f172a', border: '1px solid #cbd5e1', fontSize: '0.79rem' }}>
+                      {ambito.sections.map((section, secIdx) => {
+                        const keepTogether = printConfig.keepSectionsTogether && section.indicators.length <= 14;
+                        return (
+                          <tbody
+                            key={secIdx}
+                            className={keepTogether ? 'personality-section-tbody keep-together' : 'personality-section-tbody'}
+                          >
+                            <tr style={{ background: '#e2e8f0' }} className="personality-section-header-row">
+                              <td
+                                colSpan={semColCount + 1}
+                                style={{
+                                  padding: densityStyles.sectionPadding,
+                                  fontWeight: 800,
+                                  color: '#0f172a',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: densityStyles.sectionFontSize
+                                }}
+                              >
                                 {section.title}
                               </td>
                             </tr>
@@ -1610,16 +1762,16 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
 
                               return (
                                 <tr key={ind.id} style={{ background: indIdx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
-                                  <td style={{ padding: '0.38rem 0.7rem', border: '1px solid #cbd5e1', lineHeight: 1.38, color: '#1e293b' }}>
+                                  <td style={{ padding: densityStyles.cellPadding, border: '1px solid #cbd5e1', lineHeight: densityStyles.lineHeight, color: '#1e293b' }}>
                                     {ind.oa && (
-                                      <strong style={{ color: '#004b87', marginRight: '0.4rem', fontSize: '0.74rem' }}>
+                                      <strong style={{ color: '#004b87', marginRight: '0.35rem', fontSize: densityStyles.oaFontSize }}>
                                         ({ind.oa})
                                       </strong>
                                     )}
                                     {ind.text}
                                   </td>
                                   {(semesterView === 'all' || semesterView === 'sem1') && (
-                                  <td style={{ padding: '0.2rem', textAlign: 'center', border: '1px solid #cbd5e1' }}>
+                                  <td style={{ padding: densityStyles.semCellPadding, textAlign: 'center', border: '1px solid #cbd5e1' }}>
                                     <div className="interactive-select-cell">
                                       <select
                                         value={val1}
@@ -1628,8 +1780,8 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                                           width: '100%',
                                           textAlign: 'center',
                                           fontWeight: 800,
-                                          fontSize: '0.74rem',
-                                          padding: '2px 3px',
+                                          fontSize: densityStyles.badgeFontSize,
+                                          padding: '1px 2px',
                                           borderRadius: '4px',
                                           border: '1px solid #cbd5e1',
                                           background: style1.bgColor,
@@ -1646,11 +1798,11 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                                     <div className="print-badge-cell">
                                       <span style={{
                                         display: 'inline-block',
-                                        minWidth: '26px',
-                                        padding: '1px 6px',
+                                        minWidth: '24px',
+                                        padding: '1px 5px',
                                         borderRadius: '3px',
                                         fontWeight: 900,
-                                        fontSize: '0.74rem',
+                                        fontSize: densityStyles.badgeFontSize,
                                         background: val1 === '-' ? '#f1f5f9' : style1.bgColor,
                                         color: val1 === '-' ? '#94a3b8' : style1.color,
                                         border: `1.2px solid ${val1 === '-' ? '#cbd5e1' : style1.color}`,
@@ -1662,7 +1814,7 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                                   </td>
                                   )}
                                   {(semesterView === 'all' || semesterView === 'sem2') && (
-                                  <td style={{ padding: '0.2rem', textAlign: 'center', border: '1px solid #cbd5e1' }}>
+                                  <td style={{ padding: densityStyles.semCellPadding, textAlign: 'center', border: '1px solid #cbd5e1' }}>
                                     <div className="interactive-select-cell">
                                       <select
                                         value={val2}
@@ -1671,8 +1823,8 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                                           width: '100%',
                                           textAlign: 'center',
                                           fontWeight: 800,
-                                          fontSize: '0.74rem',
-                                          padding: '2px 3px',
+                                          fontSize: densityStyles.badgeFontSize,
+                                          padding: '1px 2px',
                                           borderRadius: '4px',
                                           border: '1px solid #cbd5e1',
                                           background: style2.bgColor,
@@ -1689,11 +1841,11 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                                     <div className="print-badge-cell">
                                       <span style={{
                                         display: 'inline-block',
-                                        minWidth: '26px',
-                                        padding: '1px 6px',
+                                        minWidth: '24px',
+                                        padding: '1px 5px',
                                         borderRadius: '3px',
                                         fontWeight: 900,
-                                        fontSize: '0.74rem',
+                                        fontSize: densityStyles.badgeFontSize,
                                         background: val2 === '-' ? '#f1f5f9' : style2.bgColor,
                                         color: val2 === '-' ? '#94a3b8' : style2.color,
                                         border: `1.2px solid ${val2 === '-' ? '#cbd5e1' : style2.color}`,
@@ -1707,66 +1859,69 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
                                 </tr>
                               );
                             })}
-                          </React.Fragment>
-                        ))}
-                      </tbody>
+                          </tbody>
+                        );
+                      })}
                     </table>
                   </div>
                 ))}
 
-                {/* OBSERVACIONES */}
-                <div style={{ marginTop: '0.75rem', marginBottom: '1.75rem' }}>
-                  <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.3rem', textTransform: 'uppercase' }}>
-                    Observaciones y Sugerencias al Hogar:
-                  </div>
-                  <div className="interactive-observations-input">
-                    <textarea
-                    value={evalData.observations || ''}
-                    onChange={e => handleSetObservations(st, e.target.value)}
-                    placeholder="Escriba aquí observaciones cualitativas, fortalezas o compromisos formativos del estudiante..."
-                    rows={2}
-                    style={{
-                      width: '100%',
-                      padding: '0.55rem',
+                {/* OBSERVACIONES Y FIRMAS AGRUPADAS PARA NO CORTAR AL IMPRIMIR */}
+                <div className="personality-footer-block" style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+                  {/* OBSERVACIONES */}
+                  <div style={{ marginTop: densityStyles.obsMarginTop, marginBottom: densityStyles.signaturesMarginTop }}>
+                    <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.25rem', textTransform: 'uppercase' }}>
+                      Observaciones y Sugerencias al Hogar:
+                    </div>
+                    <div className="interactive-observations-input">
+                      <textarea
+                        value={evalData.observations || ''}
+                        onChange={e => handleSetObservations(st, e.target.value)}
+                        placeholder="Escriba aquí observaciones cualitativas, fortalezas o compromisos formativos del estudiante..."
+                        rows={2}
+                        style={{
+                          width: '100%',
+                          padding: '0.45rem',
+                          borderRadius: '6px',
+                          border: '1px solid #cbd5e1',
+                          fontSize: '0.78rem',
+                          fontFamily: 'inherit',
+                          boxSizing: 'border-box'
+                        }}
+                      />
+                    </div>
+                    <div className="print-observations-box" style={{
+                      minHeight: '36px',
+                      padding: '0.4rem 0.65rem',
                       borderRadius: '6px',
                       border: '1px solid #cbd5e1',
-                      fontSize: '0.8rem',
-                      fontFamily: 'inherit',
-                      boxSizing: 'border-box'
-                    }}
-                  />
+                      background: '#f8fafc',
+                      fontSize: '0.75rem',
+                      color: '#1e293b',
+                      lineHeight: 1.38,
+                      whiteSpace: 'pre-wrap'
+                    }}>
+                      {evalData.observations || 'Sin observaciones adicionales para el período evaluado.'}
+                    </div>
                   </div>
-                  <div className="print-observations-box" style={{
-                    minHeight: '48px',
-                    padding: '0.55rem 0.75rem',
-                    borderRadius: '6px',
-                    border: '1px solid #cbd5e1',
-                    background: '#f8fafc',
-                    fontSize: '0.82rem',
-                    color: '#1e293b',
-                    lineHeight: 1.45,
-                    whiteSpace: 'pre-wrap'
-                  }}>
-                    {evalData.observations || 'Sin observaciones adicionales para el período evaluado.'}
-                  </div>
-                </div>
 
-                {/* FIRMAS OFICIALES */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '2rem', marginTop: '2.5rem', textAlign: 'center', fontSize: '0.78rem', color: '#1e293b' }}>
-                  <div>
-                    <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.4rem', height: '38px' }}></div>
-                    <strong style={{ display: 'block' }}>{teacherInput}</strong>
-                    <span style={{ fontSize: '0.7rem', color: '#64748b' }}>Educador(a) / Profesor(a) Jefe</span>
-                  </div>
-                  <div>
-                    <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.4rem', height: '38px' }}></div>
-                    <strong style={{ display: 'block' }}>{directorInput}</strong>
-                    <span style={{ fontSize: '0.7rem', color: '#64748b' }}>Dirección del Establecimiento</span>
-                  </div>
-                  <div>
-                    <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.4rem', height: '38px' }}></div>
-                    <strong style={{ display: 'block' }}>Firma Apoderado(a)</strong>
-                    <span style={{ fontSize: '0.7rem', color: '#64748b' }}>Toma de Conocimiento</span>
+                  {/* FIRMAS OFICIALES */}
+                  <div className="personality-signatures" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1.75rem', marginTop: '0.5rem', textAlign: 'center', fontSize: '0.75rem', color: '#1e293b' }}>
+                    <div>
+                      <div className="personality-signature-line" style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: densityStyles.signatureHeight }}></div>
+                      <strong style={{ display: 'block' }}>{teacherInput}</strong>
+                      <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Educador(a) / Profesor(a) Jefe</span>
+                    </div>
+                    <div>
+                      <div className="personality-signature-line" style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: densityStyles.signatureHeight }}></div>
+                      <strong style={{ display: 'block' }}>{directorInput}</strong>
+                      <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Dirección del Establecimiento</span>
+                    </div>
+                    <div>
+                      <div className="personality-signature-line" style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: densityStyles.signatureHeight }}></div>
+                      <strong style={{ display: 'block' }}>Firma Apoderado(a)</strong>
+                      <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Toma de Conocimiento</span>
+                    </div>
                   </div>
                 </div>
               </div>

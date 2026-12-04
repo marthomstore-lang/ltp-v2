@@ -60,6 +60,8 @@ import {
   PsychopedagogicalReportEditor
 } from './mineduc/MineducTemplateEditors';
 import { getModuleSubTabFromUrl, syncModuleSubUrl } from '../utils/urlRouter';
+import { PrintConfigToolbar } from './PrintConfigToolbar';
+import { usePrintConfig, getPaperDimensionsCss, getMarginCss } from '../utils/printSettings';
 
 const MINEDUC_REPORT_TYPES = ALL_MINEDUC_REPORT_TYPES;
 
@@ -69,6 +71,18 @@ export const MineducReportsModule: React.FC<MineducReportsModuleProps> = ({
   selectedYear = 2026,
   onOpenStudentProfile
 }) => {
+  const [printConfig, updatePrintConfig, resetPrintConfig] = usePrintConfig('mineduc_pie_reports', {
+    paperSize: 'letter',
+    orientation: 'portrait',
+    marginPreset: 'normal',
+    scalePercent: 100,
+    density: 'normal',
+    keepSectionsTogether: true,
+    showOuterBorder: false
+  });
+  const mineducPaper = getPaperDimensionsCss(printConfig.paperSize, printConfig.orientation);
+  const mineducMarginCss = getMarginCss(printConfig.marginPreset);
+
   // Estados de vista
   const [viewMode, setViewMode] = useState<'list' | 'select_student' | 'editor' | 'printable'>(() => {
     const initial = getModuleSubTabFromUrl<string>('mineduc_reports', 'list');
@@ -2181,12 +2195,26 @@ export const MineducReportsModule: React.FC<MineducReportsModuleProps> = ({
         </div>
       </div>
 
+      {/* PANEL DE CONFIGURACIÓN DE HOJA E IMPRESIÓN (oculta al imprimir) */}
+      <div className="no-print" style={{ width: '100%', maxWidth: `${mineducPaper.widthMm}mm`, marginBottom: '1rem' }}>
+        <PrintConfigToolbar
+          config={printConfig}
+          onChange={updatePrintConfig}
+          onReset={resetPrintConfig}
+          theme="light"
+          showDensity={false}
+          showSectionKeepToggle={false}
+          showBorderToggle={false}
+          reportTitle="Formato de Hoja — Informes Oficiales MINEDUC / PIE"
+        />
+      </div>
+
       {/* HOJA OFICIAL CON DISEÑO IDÉNTICO AL MINEDUC */}
       <div
         id="mineduc-print-sheet"
         style={{
           width: '100%',
-          maxWidth: '850px',
+          maxWidth: `${mineducPaper.widthMm}mm`,
           background: '#ffffff',
           padding: '1.5rem 2rem',
           boxShadow: '0 10px 25px -5px rgba(0,0,0,0.3)',
@@ -2197,7 +2225,13 @@ export const MineducReportsModule: React.FC<MineducReportsModuleProps> = ({
           lineHeight: '1.4'
         }}
       >
-        <MineducPrintStyles />
+        <MineducPrintStyles
+          paperCssSize={mineducPaper.cssSize}
+          paperSize={printConfig.paperSize}
+          orientation={printConfig.orientation}
+          marginCss={mineducMarginCss}
+          scalePercent={printConfig.scalePercent}
+        />
 
         {selectedReportType === 'SIMCE_NEEP' ? (
           <SimceNeepCertificate data={formData} student={student} institution={institution} />

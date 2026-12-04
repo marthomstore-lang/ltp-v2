@@ -14,6 +14,8 @@ import {
   isConceptualSubject as isConceptualSubjectUtil,
   numberToConcept as numberToConceptUtil
 } from '../utils/gradeCalculations';
+import { PrintConfigToolbar } from './PrintConfigToolbar';
+import { usePrintConfig, getPaperDimensionsCss, getMarginCss } from '../utils/printSettings';
 
 // HELPERS PARA ASIGNATURAS CONCEPTUALES (RELIGIÓN Y ORIENTACIÓN - DECRETOS 67/2018 Y 924/1983 MINEDUC)
 export const isConceptualSubject = isConceptualSubjectUtil;
@@ -97,8 +99,20 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     initialStudentId || (students.length > 0 ? students[0].id : '')
   );
-  // Escala de impresión interactiva (porcentaje, ej: 100%, 85%, 70%)
-  const [printScale, setPrintScale] = useState<number>(100);
+  // Configuración persistente de hoja e impresión (Papel, Márgenes, Escala, Densidad)
+  const [printConfig, updatePrintConfig, resetPrintConfig] = usePrintConfig('grade_and_home_reports', {
+    paperSize: 'letter',
+    orientation: 'portrait',
+    marginPreset: 'narrow',
+    scalePercent: 100,
+    density: 'compact',
+    keepSectionsTogether: true,
+    showOuterBorder: false
+  });
+  const printScale = printConfig.scalePercent;
+  const setPrintScale = (pct: number) => updatePrintConfig({ scalePercent: pct });
+  const paperDim = getPaperDimensionsCss(printConfig.paperSize, printConfig.orientation);
+  const marginCss = getMarginCss(printConfig.marginPreset);
   // Escala de notas en el informe (decimal 1.0-7.0 o entera 10-70)
   const [gradeScaleMode, setGradeScaleMode] = useState<'decimal' | 'entera'>(initialScaleMode);
 
@@ -404,8 +418,8 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
       <style>{`
         @media print {
           @page {
-            size: letter portrait;
-            margin: 5mm 6mm 5mm 6mm;
+            size: ${paperDim.cssSize};
+            margin: ${marginCss};
           }
 
           html, body {
@@ -443,12 +457,9 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
 
           .print-grade-modal-portal {
             display: block !important;
-            position: absolute !important;
-            top: 0 !important;
-            left: 0 !important;
-            right: 0 !important;
+            position: static !important;
             width: 100% !important;
-            min-height: 100% !important;
+            height: auto !important;
             background: #ffffff !important;
             padding: 0 !important;
             margin: 0 !important;
@@ -496,12 +507,11 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
           .printable-report-page {
             page-break-after: always !important;
             break-after: page !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
             box-shadow: none !important;
-            border: none !important;
+            border: ${printConfig.showOuterBorder ? '1.5px solid #0f172a' : 'none'} !important;
+            border-radius: 0 !important;
             margin: 0 auto !important;
-            padding: 3mm 5mm !important;
+            padding: ${printConfig.showOuterBorder ? '3mm 4mm' : '0'} !important;
             width: 100% !important;
             max-width: 100% !important;
             background: #ffffff !important;
@@ -509,6 +519,40 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
             zoom: ${printScale / 100} !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
+          }
+
+          .grade-report-page {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+
+          .personality-report-page {
+            page-break-inside: auto !important;
+            break-inside: auto !important;
+          }
+
+          .personality-ambito-block {
+            page-break-inside: auto !important;
+            break-inside: auto !important;
+          }
+
+          .personality-ambito-thead {
+            display: table-header-group !important;
+          }
+
+          .personality-section-tbody.keep-together {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+
+          .personality-section-header-row {
+            page-break-after: avoid !important;
+            break-after: avoid !important;
+          }
+
+          .personality-footer-block {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
           }
 
           .printable-report-page:last-child {
@@ -522,8 +566,13 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
             print-color-adjust: exact !important;
           }
 
+          thead {
+            display: table-header-group;
+          }
+
           tr, td, th {
             page-break-inside: avoid;
+            break-inside: avoid;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
@@ -861,6 +910,18 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* CONFIGURACIÓN COMPLETA DE HOJA E IMPRESIÓN */}
+          <PrintConfigToolbar
+            config={printConfig}
+            onChange={updatePrintConfig}
+            onReset={resetPrintConfig}
+            allowOrientationChange={true}
+            showDensity={reportType !== 'grades'}
+            showSectionKeepToggle={reportType !== 'grades'}
+            showBorderToggle={true}
+            reportTitle="Configurar Hoja e Impresión"
+          />
 
           {/* BARRA DE CONFIGURACIÓN DE PAUTA DE PERSONALIDAD / HOGAR */}
           {(reportType === 'personality' || reportType === 'both') && (
@@ -1574,166 +1635,192 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
                       </div>
 
                       {/* TABLAS DE ÁMBITOS, NÚCLEOS / DIMENSIONES E INDICADORES */}
-                      {currentTemplate.ambitos.map((ambito, ambIdx) => (
-                        <div key={ambIdx} style={{ marginBottom: '0.9rem' }}>
-                          {ambito.ambitoTitle && (
-                            <div style={{
-                              background: '#1e1b4b',
-                              color: '#ffffff',
-                              padding: '0.35rem 0.7rem',
-                              fontSize: '0.75rem',
-                              fontWeight: 900,
-                              letterSpacing: '0.4px',
-                              textTransform: 'uppercase',
-                              borderRadius: '4px 4px 0 0'
-                            }}>
-                              {ambito.ambitoTitle}
-                            </div>
-                          )}
+                      {(() => {
+                        const isComp = printConfig.density === 'compact';
+                        const isComf = printConfig.density === 'comfortable';
+                        const fSize = isComp ? '0.67rem' : isComf ? '0.76rem' : '0.72rem';
+                        const cellPad = isComp ? '0.18rem 0.48rem' : isComf ? '0.35rem 0.65rem' : '0.26rem 0.55rem';
+                        const secPad = isComp ? '0.22rem 0.5rem' : isComf ? '0.38rem 0.65rem' : '0.3rem 0.58rem';
+                        const colW = isComp ? '58px' : isComf ? '80px' : '70px';
 
-                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.73rem' }}>
-                            <thead>
-                              <tr style={{ background: '#004b87', color: '#ffffff' }}>
-                                <th style={{ padding: '0.38rem 0.6rem', textAlign: 'left', border: '1px solid #cbd5e1' }}>
-                                  {ambito.ambitoTitle ? 'Núcleo / Indicadores de Evaluación' : 'Área / Indicadores de Evaluación'}
-                                </th>
-                                <th style={{ padding: '0.38rem', textAlign: 'center', border: '1px solid #cbd5e1', width: '75px' }}>1er Sem</th>
-                                <th style={{ padding: '0.38rem', textAlign: 'center', border: '1px solid #cbd5e1', width: '75px' }}>2do Sem</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {ambito.sections.map((section, secIdx) => (
-                                <React.Fragment key={secIdx}>
-                                  <tr style={{ background: '#e2e8f0' }}>
-                                    <td colSpan={3} style={{ padding: '0.35rem 0.6rem', fontWeight: 800, color: '#0f172a', border: '1px solid #cbd5e1', fontSize: '0.74rem' }}>
-                                      {section.title}
-                                    </td>
+                        return currentTemplate.ambitos.map((ambito, ambIdx) => (
+                          <div key={ambIdx} className="personality-ambito-block" style={{ marginBottom: isComp ? '0.45rem' : '0.8rem' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: fSize, tableLayout: 'fixed' }}>
+                              <colgroup>
+                                <col />
+                                <col style={{ width: colW }} />
+                                <col style={{ width: colW }} />
+                              </colgroup>
+                              <thead className="personality-ambito-thead">
+                                {ambito.ambitoTitle && (
+                                  <tr>
+                                    <th
+                                      colSpan={3}
+                                      style={{
+                                        background: '#1e1b4b',
+                                        color: '#ffffff',
+                                        padding: isComp ? '0.25rem 0.55rem' : '0.35rem 0.7rem',
+                                        fontSize: isComp ? '0.7rem' : '0.75rem',
+                                        fontWeight: 900,
+                                        letterSpacing: '0.4px',
+                                        textTransform: 'uppercase',
+                                        textAlign: 'left',
+                                        border: '1px solid #1e1b4b'
+                                      }}
+                                    >
+                                      {ambito.ambitoTitle}
+                                    </th>
                                   </tr>
-                                  {section.indicators.map((ind, indIdx) => {
-                                    const val1 = studentEval.sem1?.[ind.id] || currentTemplate.defaultQualifier;
-                                    const val2 = studentEval.sem2?.[ind.id] || '-';
-                                    const style1 = getQualifierStyle(val1, currentTemplate.category);
-                                    const style2 = getQualifierStyle(val2, currentTemplate.category);
+                                )}
+                                <tr style={{ background: '#004b87', color: '#ffffff' }}>
+                                  <th style={{ padding: secPad, textAlign: 'left', border: '1px solid #cbd5e1' }}>
+                                    {ambito.ambitoTitle ? 'Núcleo / Indicadores de Evaluación' : 'Área / Indicadores de Evaluación'}
+                                  </th>
+                                  <th style={{ padding: '0.25rem', textAlign: 'center', border: '1px solid #cbd5e1' }}>1er Sem</th>
+                                  <th style={{ padding: '0.25rem', textAlign: 'center', border: '1px solid #cbd5e1' }}>2do Sem</th>
+                                </tr>
+                              </thead>
+                              {ambito.sections.map((section, secIdx) => {
+                                const keepTogether = printConfig.keepSectionsTogether && section.indicators.length <= 14;
+                                return (
+                                  <tbody
+                                    key={secIdx}
+                                    className={keepTogether ? 'personality-section-tbody keep-together' : 'personality-section-tbody'}
+                                  >
+                                    <tr style={{ background: '#e2e8f0' }} className="personality-section-header-row">
+                                      <td colSpan={3} style={{ padding: secPad, fontWeight: 800, color: '#0f172a', border: '1px solid #cbd5e1', fontSize: isComp ? '0.7rem' : '0.74rem' }}>
+                                        {section.title}
+                                      </td>
+                                    </tr>
+                                    {section.indicators.map((ind, indIdx) => {
+                                      const val1 = studentEval.sem1?.[ind.id] || currentTemplate.defaultQualifier;
+                                      const val2 = studentEval.sem2?.[ind.id] || '-';
+                                      const style1 = getQualifierStyle(val1, currentTemplate.category);
+                                      const style2 = getQualifierStyle(val2, currentTemplate.category);
 
-                                    return (
-                                      <tr key={ind.id} style={{ background: indIdx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
-                                        <td style={{ padding: '0.3rem 0.6rem', border: '1px solid #cbd5e1', lineHeight: 1.32, color: '#1e293b' }}>
-                                          {ind.oa && (
-                                            <strong style={{ color: '#004b87', marginRight: '0.35rem', fontSize: '0.7rem' }}>
-                                              ({ind.oa})
-                                            </strong>
-                                          )}
-                                          {ind.text}
-                                        </td>
-                                        <td style={{ padding: '0.2rem', textAlign: 'center', border: '1px solid #cbd5e1' }}>
-                                          <div className="no-print">
-                                            <select
-                                              value={val1}
-                                              onChange={e => handleUpdateIndicator(st, 'sem1', ind.id, e.target.value)}
-                                              style={{
-                                                width: '100%',
-                                                textAlign: 'center',
-                                                fontWeight: 800,
-                                                fontSize: '0.72rem',
-                                                padding: '1px 3px',
-                                                borderRadius: '4px',
-                                                border: '1px solid #cbd5e1',
-                                                background: style1.bgColor,
-                                                color: style1.color,
-                                                cursor: 'pointer'
-                                              }}
-                                            >
-                                              {currentTemplate.scale.map(sc => (
-                                                <option key={sc.code} value={sc.code}>{sc.code}</option>
-                                              ))}
-                                              <option value="-">-</option>
-                                            </select>
-                                          </div>
-                                          <div className="print-only" style={{ fontWeight: 800, fontSize: '0.76rem', color: style1.color, background: style1.bgColor, padding: '1px 4px', borderRadius: '3px' }}>
-                                            {val1}
-                                          </div>
-                                        </td>
-                                        <td style={{ padding: '0.2rem', textAlign: 'center', border: '1px solid #cbd5e1' }}>
-                                          <div className="no-print">
-                                            <select
-                                              value={val2}
-                                              onChange={e => handleUpdateIndicator(st, 'sem2', ind.id, e.target.value)}
-                                              style={{
-                                                width: '100%',
-                                                textAlign: 'center',
-                                                fontWeight: 800,
-                                                fontSize: '0.72rem',
-                                                padding: '1px 3px',
-                                                borderRadius: '4px',
-                                                border: '1px solid #cbd5e1',
-                                                background: style2.bgColor,
-                                                color: style2.color,
-                                                cursor: 'pointer'
-                                              }}
-                                            >
-                                              <option value="-">-</option>
-                                              {currentTemplate.scale.map(sc => (
-                                                <option key={sc.code} value={sc.code}>{sc.code}</option>
-                                              ))}
-                                            </select>
-                                          </div>
-                                          <div className="print-only" style={{ fontWeight: 800, fontSize: '0.76rem', color: style2.color, background: style2.bgColor, padding: '1px 4px', borderRadius: '3px' }}>
-                                            {val2}
-                                          </div>
-                                        </td>
-                                      </tr>
-                                    );
-                                  })}
-                                </React.Fragment>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ))}
+                                      return (
+                                        <tr key={ind.id} style={{ background: indIdx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
+                                          <td style={{ padding: cellPad, border: '1px solid #cbd5e1', lineHeight: isComp ? 1.24 : 1.32, color: '#1e293b' }}>
+                                            {ind.oa && (
+                                              <strong style={{ color: '#004b87', marginRight: '0.35rem', fontSize: isComp ? '0.65rem' : '0.7rem' }}>
+                                                ({ind.oa})
+                                              </strong>
+                                            )}
+                                            {ind.text}
+                                          </td>
+                                          <td style={{ padding: '0.14rem 0.2rem', textAlign: 'center', border: '1px solid #cbd5e1' }}>
+                                            <div className="no-print">
+                                              <select
+                                                value={val1}
+                                                onChange={e => handleUpdateIndicator(st, 'sem1', ind.id, e.target.value)}
+                                                style={{
+                                                  width: '100%',
+                                                  textAlign: 'center',
+                                                  fontWeight: 800,
+                                                  fontSize: isComp ? '0.68rem' : '0.72rem',
+                                                  padding: '1px 3px',
+                                                  borderRadius: '4px',
+                                                  border: '1px solid #cbd5e1',
+                                                  background: style1.bgColor,
+                                                  color: style1.color,
+                                                  cursor: 'pointer'
+                                                }}
+                                              >
+                                                {currentTemplate.scale.map(sc => (
+                                                  <option key={sc.code} value={sc.code}>{sc.code}</option>
+                                                ))}
+                                                <option value="-">-</option>
+                                              </select>
+                                            </div>
+                                            <div className="print-only" style={{ fontWeight: 800, fontSize: isComp ? '0.7rem' : '0.76rem', color: style1.color, background: style1.bgColor, padding: '1px 4px', borderRadius: '3px' }}>
+                                              {val1}
+                                            </div>
+                                          </td>
+                                          <td style={{ padding: '0.14rem 0.2rem', textAlign: 'center', border: '1px solid #cbd5e1' }}>
+                                            <div className="no-print">
+                                              <select
+                                                value={val2}
+                                                onChange={e => handleUpdateIndicator(st, 'sem2', ind.id, e.target.value)}
+                                                style={{
+                                                  width: '100%',
+                                                  textAlign: 'center',
+                                                  fontWeight: 800,
+                                                  fontSize: isComp ? '0.68rem' : '0.72rem',
+                                                  padding: '1px 3px',
+                                                  borderRadius: '4px',
+                                                  border: '1px solid #cbd5e1',
+                                                  background: style2.bgColor,
+                                                  color: style2.color,
+                                                  cursor: 'pointer'
+                                                }}
+                                              >
+                                                <option value="-">-</option>
+                                                {currentTemplate.scale.map(sc => (
+                                                  <option key={sc.code} value={sc.code}>{sc.code}</option>
+                                                ))}
+                                              </select>
+                                            </div>
+                                            <div className="print-only" style={{ fontWeight: 800, fontSize: isComp ? '0.7rem' : '0.76rem', color: style2.color, background: style2.bgColor, padding: '1px 4px', borderRadius: '3px' }}>
+                                              {val2}
+                                            </div>
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                );
+                              })}
+                            </table>
+                          </div>
+                        ));
+                      })()}
 
-                      {/* OBSERVACIONES */}
-                      <div style={{ marginTop: '0.4rem', marginBottom: '0.8rem' }}>
-                        <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.2rem', textTransform: 'uppercase' }}>
-                          Observaciones y Sugerencias al Hogar:
+                      {/* OBSERVACIONES Y FIRMAS AGRUPADAS */}
+                      <div className="personality-footer-block" style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+                        {/* OBSERVACIONES */}
+                        <div style={{ marginTop: '0.4rem', marginBottom: '0.8rem' }}>
+                          <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.2rem', textTransform: 'uppercase' }}>
+                            Observaciones y Sugerencias al Hogar:
+                          </div>
+                          <div className="no-print">
+                            <textarea
+                              value={studentEval.observations || ''}
+                              onChange={e => handleUpdateObservations(st, e.target.value)}
+                              placeholder="Observaciones pedagógicas o formativas del semestre..."
+                              rows={2}
+                              style={{
+                                width: '100%',
+                                padding: '0.45rem',
+                                borderRadius: '6px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '0.75rem',
+                                fontFamily: 'inherit',
+                                boxSizing: 'border-box'
+                              }}
+                            />
+                          </div>
+                          <div className="print-only" style={{ minHeight: '32px', padding: '0.35rem 0.5rem', border: '1px solid #cbd5e1', borderRadius: '4px', fontSize: '0.73rem', color: '#0f172a', background: '#f8fafc' }}>
+                            {studentEval.observations || 'Sin observaciones registradas.'}
+                          </div>
                         </div>
-                        <div className="no-print">
-                          <textarea
-                            value={studentEval.observations || ''}
-                            onChange={e => handleUpdateObservations(st, e.target.value)}
-                            placeholder="Observaciones pedagógicas o formativas del semestre..."
-                            rows={2}
-                            style={{
-                              width: '100%',
-                              padding: '0.45rem',
-                              borderRadius: '6px',
-                              border: '1px solid #cbd5e1',
-                              fontSize: '0.75rem',
-                              fontFamily: 'inherit',
-                              boxSizing: 'border-box'
-                            }}
-                          />
-                        </div>
-                        <div className="print-only" style={{ minHeight: '32px', padding: '0.35rem 0.5rem', border: '1px solid #cbd5e1', borderRadius: '4px', fontSize: '0.73rem', color: '#0f172a', background: '#f8fafc' }}>
-                          {studentEval.observations || 'Sin observaciones registradas.'}
-                        </div>
-                      </div>
 
-                      {/* FIRMAS OFICIALES */}
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1.5rem', marginTop: '1.25rem', textAlign: 'center', fontSize: '0.75rem', color: '#1e293b', pageBreakInside: 'avoid', breakInside: 'avoid' }}>
-                        <div>
-                          <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: '28px' }}></div>
-                          <strong style={{ display: 'block' }}>{teacherInput || st.homeroomTeacher || 'Profesor(a) Jefe'}</strong>
-                          <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Educador(a) / Profesor(a) Jefe</span>
-                        </div>
-                        <div>
-                          <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: '28px' }}></div>
-                          <strong style={{ display: 'block' }}>{directorInput || 'Director(a) Establecimiento'}</strong>
-                          <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Dirección Académica</span>
-                        </div>
-                        <div>
-                          <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: '28px' }}></div>
-                          <strong style={{ display: 'block' }}>Apoderado(a)</strong>
-                          <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Toma de Conocimiento</span>
+                        {/* FIRMAS OFICIALES */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1.5rem', marginTop: '1.1rem', textAlign: 'center', fontSize: '0.75rem', color: '#1e293b', pageBreakInside: 'avoid', breakInside: 'avoid' }}>
+                          <div>
+                            <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: '26px' }}></div>
+                            <strong style={{ display: 'block' }}>{teacherInput || st.homeroomTeacher || 'Profesor(a) Jefe'}</strong>
+                            <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Educador(a) / Profesor(a) Jefe</span>
+                          </div>
+                          <div>
+                            <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: '26px' }}></div>
+                            <strong style={{ display: 'block' }}>{directorInput || 'Director(a) Establecimiento'}</strong>
+                            <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Dirección Académica</span>
+                          </div>
+                          <div>
+                            <div style={{ borderBottom: '1.5px solid #0f172a', marginBottom: '0.35rem', height: '26px' }}></div>
+                            <strong style={{ display: 'block' }}>Apoderado(a)</strong>
+                            <span style={{ fontSize: '0.68rem', color: '#64748b' }}>Toma de Conocimiento</span>
+                          </div>
                         </div>
                       </div>
                     </div>

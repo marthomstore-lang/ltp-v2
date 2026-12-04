@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BookOpen, Award, AlertTriangle, CheckCircle2, X, ChevronRight, ChevronDown, User, Printer, RefreshCw, BarChart3, Users, FileText } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { PrintGradeReportModal } from './PrintGradeReportModal';
@@ -1102,8 +1103,8 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
           });
         });
 
-        return (
-          <div style={{
+        return typeof document !== 'undefined' ? createPortal(
+          <div className="subject-detail-print-portal" style={{
             position: 'fixed',
             top: 0,
             left: 0,
@@ -1114,10 +1115,71 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 9999,
+            zIndex: 99999,
             padding: '1.5rem'
           }}>
-            <div style={{
+            <style>{`
+              @media print {
+                @page {
+                  size: letter portrait;
+                  margin: 10mm 12mm;
+                }
+                html, body {
+                  background: #ffffff !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  width: 100% !important;
+                  height: auto !important;
+                  overflow: visible !important;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
+                #root, #root *, body > *:not(.subject-detail-print-portal) {
+                  display: none !important;
+                  visibility: hidden !important;
+                  height: 0 !important;
+                  max-height: 0 !important;
+                  overflow: hidden !important;
+                }
+                .subject-detail-print-portal, .subject-detail-print-portal * {
+                  visibility: visible !important;
+                }
+                .subject-detail-print-portal {
+                  position: static !important;
+                  display: block !important;
+                  background: #ffffff !important;
+                  padding: 0 !important;
+                  margin: 0 !important;
+                  width: 100% !important;
+                  height: auto !important;
+                  overflow: visible !important;
+                }
+                .subject-detail-print-dialog {
+                  max-width: 100% !important;
+                  width: 100% !important;
+                  max-height: none !important;
+                  height: auto !important;
+                  box-shadow: none !important;
+                  border-radius: 0 !important;
+                  overflow: visible !important;
+                  display: block !important;
+                }
+                .no-print, .no-print * {
+                  display: none !important;
+                  visibility: hidden !important;
+                }
+                .subject-print-only {
+                  display: block !important;
+                }
+                table { page-break-inside: auto !important; }
+                thead { display: table-header-group !important; }
+                tr { page-break-inside: avoid !important; break-inside: avoid !important; }
+              }
+              .subject-print-only {
+                display: none;
+              }
+            `}</style>
+            <div className="subject-detail-print-dialog" style={{
               background: '#ffffff',
               borderRadius: '20px',
               width: '100%',
@@ -1128,8 +1190,21 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
               display: 'flex',
               flexDirection: 'column'
             }}>
-              {/* ENCABEZADO */}
-              <div style={{
+              {/* ENCABEZADO IMPRESO OFICIAL */}
+              <div className="subject-print-only" style={{ borderBottom: '2px solid #004b87', paddingBottom: '8px', marginBottom: '12px' }}>
+                <div style={{ fontSize: '10px', fontWeight: 800, color: '#004b87', textTransform: 'uppercase' }}>
+                  LICEO TÉCNICO PROFESIONAL CAMPANARIO MARCOS DELUCCHI FONCK • RBD 3941-1
+                </div>
+                <div style={{ fontSize: '15px', fontWeight: 900, color: '#0f172a', marginTop: '2px' }}>
+                  REPORTE DE ASIGNATURA: {subName.toUpperCase()}
+                </div>
+                <div style={{ fontSize: '11px', color: '#334155', marginTop: '2px' }}>
+                  <strong>Curso:</strong> {currentCourseData.courseName} &nbsp;|&nbsp; <strong>Período:</strong> {selectedPeriod} ({selectedYear}) &nbsp;|&nbsp; <strong>Docente:</strong> {selectedSubjectModal.teacher}
+                </div>
+              </div>
+
+              {/* ENCABEZADO EN PANTALLA */}
+              <div className="no-print" style={{
                 padding: '1.5rem',
                 borderBottom: '1px solid #e2e8f0',
                 display: 'flex',
@@ -1389,7 +1464,7 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
               </div>
 
               {/* PIE DEL MODAL CON BOTONES */}
-              <div style={{
+              <div className="no-print" style={{
                 padding: '1rem 1.5rem',
                 borderTop: '1px solid #e2e8f0',
                 background: '#f8fafc',
@@ -1435,8 +1510,9 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
               </div>
 
             </div>
-          </div>
-        );
+          </div>,
+          document.body
+        ) : null;
       })()}
 
       {/* MODAL IMPRESIÓN DE INFORMES DE NOTAS */}

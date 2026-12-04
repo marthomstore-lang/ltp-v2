@@ -6,6 +6,8 @@ import { SubmitStatementModal, PendingStatementItem } from './SubmitStatementMod
 import { ThermalReceiptPreviewModal, ThermalPassData } from './ThermalPassReceipt';
 import { PERSONALITY_REPORT_TEMPLATES, detectReportTemplateKey, getQualifierStyle } from '../utils/personalityIndicators';
 import { roundGrade, calculateAverage, isConceptualSubject, numberToConcept } from '../utils/gradeCalculations';
+import { PrintConfigToolbar } from './PrintConfigToolbar';
+import { usePrintConfig, getPaperDimensionsCss, getMarginCss } from '../utils/printSettings';
 
 interface ApoderadoViewProps {
   token: string;
@@ -121,6 +123,18 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
   const [courseSchedule, setCourseSchedule] = useState<any[]>([]);
   const [schoolPeriods, setSchoolPeriods] = useState<any[]>([]);
   const [loadingSchedule, setLoadingSchedule] = useState(false);
+
+  const [printConfig, updatePrintConfig, resetPrintConfig] = usePrintConfig('apoderado_portal', {
+    paperSize: 'letter',
+    orientation: 'portrait',
+    marginPreset: 'normal',
+    scalePercent: 100,
+    density: 'normal',
+    keepSectionsTogether: true,
+    showOuterBorder: false
+  });
+  const apoderadoPaper = getPaperDimensionsCss(printConfig.paperSize, printConfig.orientation);
+  const apoderadoMarginCss = getMarginCss(printConfig.marginPreset);
 
   const fetchPendingStatements = () => {
     if (!token) return;
@@ -457,11 +471,59 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
   };
 
   return (
-    <div style={{ padding: '1.25rem', background: '#f8fafc', borderRadius: '16px', fontFamily: 'Inter, sans-serif' }}>
+    <div className="apoderado-print-root" style={{ padding: '1.25rem', background: '#f8fafc', borderRadius: '16px', fontFamily: 'Inter, sans-serif' }}>
+      <style>{`
+        .apoderado-print-only { display: none; }
+        @media print {
+          @page {
+            size: ${apoderadoPaper.cssSize};
+            margin: ${apoderadoMarginCss};
+          }
+          .apoderado-print-root {
+            padding: ${printConfig.showOuterBorder ? '5mm' : '0'} !important;
+            background: #ffffff !important;
+            border-radius: 0 !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            border: ${printConfig.showOuterBorder ? '1.5px solid #0f172a' : 'none'} !important;
+            zoom: ${printConfig.scalePercent / 100} !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          .apoderado-print-card {
+            border: none !important;
+            border-radius: 0 !important;
+            padding: 0 !important;
+            box-shadow: none !important;
+          }
+          .apoderado-print-scroll {
+            overflow: visible !important;
+            border-radius: 0 !important;
+          }
+          .apoderado-print-only {
+            display: block !important;
+          }
+          .apoderado-ambito-thead {
+            display: table-header-group !important;
+          }
+          .apoderado-section-tbody {
+            break-inside: ${printConfig.keepSectionsTogether ? 'avoid' : 'auto'} !important;
+            page-break-inside: ${printConfig.keepSectionsTogether ? 'avoid' : 'auto'} !important;
+          }
+          .apoderado-avoid-break {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+          }
+          .apoderado-ambito-card {
+            border-radius: 0 !important;
+            overflow: visible !important;
+          }
+        }
+      `}</style>
       
       {/* BANNER DE SOLICITUD DE RELATO DIGITAL PENDIENTE */}
       {pendingStatements.length > 0 && (
-        <div style={{
+        <div className="no-print" style={{
           background: 'linear-gradient(90deg, #1e1b4b 0%, #312e81 50%, #4338ca 100%)',
           color: '#ffffff',
           padding: '0.85rem 1.25rem',
@@ -529,7 +591,7 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
       )}
 
       {/* HEADER DE BIENVENIDA APODERADO / ESTUDIANTE */}
-      <div style={{ background: 'linear-gradient(135deg, #1e1b4b 0%, #312e81 100%)', padding: '1.5rem', borderRadius: '16px', color: '#ffffff', marginBottom: '1.5rem', boxShadow: '0 4px 12px rgba(49, 46, 129, 0.15)' }}>
+      <div className="no-print" style={{ background: 'linear-gradient(135deg, #1e1b4b 0%, #312e81 100%)', padding: '1.5rem', borderRadius: '16px', color: '#ffffff', marginBottom: '1.5rem', boxShadow: '0 4px 12px rgba(49, 46, 129, 0.15)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.4rem' }}>
@@ -628,7 +690,7 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
         <>
           {/* BANNER / TARJETA DESTACADA DE ALERTA ACADÉMICA ROJA (NOTAS ROJAS 1.0 A 3.9) */}
           {redGradesList.length > 0 && (
-            <div style={{
+            <div className="no-print" style={{
               background: 'linear-gradient(135deg, #fff1f2 0%, #fee2e2 100%)',
               border: '2px solid #ef4444',
               borderRadius: '16px',
@@ -723,7 +785,7 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
           )}
 
           {/* TARJETA DE RESUMEN DEL PUPILO SELECCIONADO */}
-          <div style={{ background: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '1.25rem', marginBottom: '1.5rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1.25rem', alignItems: 'center' }}>
+          <div className="no-print" style={{ background: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '1.25rem', marginBottom: '1.5rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1.25rem', alignItems: 'center' }}>
             <div>
               <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Estudiante</div>
               <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>{currentPupilo.fullName}</div>
@@ -779,8 +841,8 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
           </div>
 
           {/* PESTAÑAS DE NAVEGACIÓN DEL APODERADO / ESTUDIANTE */}
-          <div style={{ background: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '1.25rem' }}>
-            <div style={{ display: 'flex', gap: '0.5rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.75rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
+          <div className="apoderado-print-card" style={{ background: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '1.25rem' }}>
+            <div className="no-print" style={{ display: 'flex', gap: '0.5rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.75rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
               <button
                 onClick={() => setActiveSubTab('grades')}
                 style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.6rem 1.1rem', borderRadius: '8px', border: 'none', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer', background: activeSubTab === 'grades' ? '#4f46e5' : '#f1f5f9', color: activeSubTab === 'grades' ? '#ffffff' : '#64748b' }}
@@ -874,6 +936,42 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
               </button>
             </div>
 
+            {/* MEMBRETE OFICIAL SOLO VISÍBLE EN IMPRESIÓN */}
+            <div className="apoderado-print-only" style={{ marginBottom: '1rem', borderBottom: '2px solid #1e3a8a', paddingBottom: '0.75rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                <img src="/logo.png" alt="Logo LTP" style={{ height: '42px', objectFit: 'contain' }} />
+                <div style={{ textAlign: 'center', flex: 1 }}>
+                  <div style={{ fontSize: '9px', fontWeight: 700, color: '#1e3a8a', textTransform: 'uppercase', letterSpacing: '0.8px' }}>
+                    REPÚBLICA DE CHILE • MINISTERIO DE EDUCACIÓN
+                  </div>
+                  <div style={{ fontSize: '13px', fontWeight: 900, color: '#0f172a', textTransform: 'uppercase' }}>
+                    LICEO TÉCNICO PROFESIONAL CAMPANARIO MARCOS DELUCCHI FONCK
+                  </div>
+                  <div style={{ fontSize: '10px', color: '#475569' }}>
+                    RBD: 3941-1 • Yungay, Región de Ñuble • Año Escolar 2026
+                  </div>
+                </div>
+                <div style={{ fontSize: '9px', color: '#64748b', textAlign: 'right' }}>
+                  Emisión: {new Date().toLocaleDateString('es-CL')}
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1.2fr', gap: '0.75rem', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0.5rem 0.75rem', fontSize: '10px' }}>
+                <div>
+                  <span style={{ color: '#64748b', fontWeight: 700, display: 'block', fontSize: '8px', textTransform: 'uppercase' }}>Estudiante</span>
+                  <strong style={{ color: '#0f172a', fontSize: '11px' }}>{currentPupilo.fullName}</strong>
+                </div>
+                <div>
+                  <span style={{ color: '#64748b', fontWeight: 700, display: 'block', fontSize: '8px', textTransform: 'uppercase' }}>RUN / RUT</span>
+                  <strong style={{ color: '#0f172a' }}>{currentPupilo.run}</strong>
+                </div>
+                <div>
+                  <span style={{ color: '#64748b', fontWeight: 700, display: 'block', fontSize: '8px', textTransform: 'uppercase' }}>Curso • Prof. Jefe</span>
+                  <strong style={{ color: '#1e3a8a' }}>{currentPupilo.levelName}</strong>
+                  <span style={{ display: 'block', fontSize: '9px', color: '#475569' }}>{currentPupilo.profesorJefe || 'Sin asignar'}</span>
+                </div>
+              </div>
+            </div>
+
             {/* CONTENIDO TAB 1: LIBRETA DE CALIFICACIONES DEL PUPILO */}
             {activeSubTab === 'grades' && (
               <div>
@@ -882,40 +980,73 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                     Detalle de Calificaciones por Asignatura — {selectedSemester === 'all' ? 'Año Académico 2026 (1° y 2° Semestre)' : selectedSemester === 1 ? '1er Semestre 2026' : '2do Semestre 2026'}
                   </h3>
 
-                  <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: '0.25rem', borderRadius: '10px', gap: '0.25rem' }}>
-                    {[
-                      { id: 'all' as const, label: 'Anual (1° y 2° Sem)' },
-                      { id: 1 as const, label: '1er Semestre' },
-                      { id: 2 as const, label: '2do Semestre' }
-                    ].map(semTab => {
-                      const active = selectedSemester === semTab.id;
-                      return (
-                        <button
-                          key={String(semTab.id)}
-                          type="button"
-                          onClick={() => setSelectedSemester(semTab.id)}
-                          style={{
-                            border: 'none',
-                            borderRadius: '8px',
-                            padding: '0.4rem 0.85rem',
-                            fontSize: '0.78rem',
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                            background: active ? '#4f46e5' : 'transparent',
-                            color: active ? '#ffffff' : '#475569',
-                            boxShadow: active ? '0 2px 6px rgba(79, 70, 229, 0.25)' : 'none',
-                            transition: 'all 0.15s ease'
-                          }}
-                        >
-                          {semTab.label}
-                        </button>
-                      );
-                    })}
+                  <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: '0.25rem', borderRadius: '10px', gap: '0.25rem' }}>
+                      {[
+                        { id: 'all' as const, label: 'Anual (1° y 2° Sem)' },
+                        { id: 1 as const, label: '1er Semestre' },
+                        { id: 2 as const, label: '2do Semestre' }
+                      ].map(semTab => {
+                        const active = selectedSemester === semTab.id;
+                        return (
+                          <button
+                            key={String(semTab.id)}
+                            type="button"
+                            onClick={() => setSelectedSemester(semTab.id)}
+                            style={{
+                              border: 'none',
+                              borderRadius: '8px',
+                              padding: '0.4rem 0.85rem',
+                              fontSize: '0.78rem',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              background: active ? '#4f46e5' : 'transparent',
+                              color: active ? '#ffffff' : '#475569',
+                              boxShadow: active ? '0 2px 6px rgba(79, 70, 229, 0.25)' : 'none',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            {semTab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      style={{
+                        background: '#4f46e5',
+                        color: '#ffffff',
+                        border: 'none',
+                        padding: '0.48rem 0.9rem',
+                        borderRadius: '8px',
+                        fontWeight: 700,
+                        fontSize: '0.8rem',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.35rem'
+                      }}
+                    >
+                      <Printer size={14} /> Imprimir Libreta
+                    </button>
                   </div>
                 </div>
 
+                <div className="no-print" style={{ marginBottom: '0.85rem' }}>
+                  <PrintConfigToolbar
+                    config={printConfig}
+                    onChange={updatePrintConfig}
+                    onReset={resetPrintConfig}
+                    theme="light"
+                    showDensity={false}
+                    showSectionKeepToggle={false}
+                    reportTitle="Formato de Hoja — Impresión Portal Apoderado / Estudiante"
+                  />
+                </div>
+
                 {redGradesList.length > 0 ? (
-                  <div style={{
+                  <div className="no-print" style={{
                     background: '#fef2f2',
                     border: '1px solid #fca5a5',
                     borderRadius: '10px',
@@ -934,7 +1065,7 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                     </span>
                   </div>
                 ) : (
-                  <div style={{
+                  <div className="no-print" style={{
                     background: '#f0fdf4',
                     border: '1px solid #bbf7d0',
                     borderRadius: '10px',
@@ -959,7 +1090,7 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                     Sin asignaturas ni calificaciones ingresadas en la base de datos.
                   </div>
                 ) : (
-                  <div style={{ border: '1px solid #e2e8f0', borderRadius: '12px', overflowX: 'auto' }}>
+                  <div className="apoderado-print-scroll" style={{ border: '1px solid #e2e8f0', borderRadius: '12px', overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
                       <thead>
                         <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
@@ -1095,19 +1226,22 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
               const savedReport = currentPupilo.personalityReport || { sem1: {}, sem2: {}, observations: '' };
               const sem1 = savedReport.sem1 || {};
               const sem2 = savedReport.sem2 || {};
+              const denseCellPad = printConfig.density === 'compact' ? '0.32rem 0.65rem' : printConfig.density === 'comfortable' ? '0.72rem 0.9rem' : '0.52rem 0.8rem';
+              const denseFontSize = printConfig.density === 'compact' ? '0.76rem' : printConfig.density === 'comfortable' ? '0.88rem' : '0.82rem';
               return (
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.75rem' }}>
                     <div>
                       <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a', margin: '0 0 0.2rem 0' }}>
                         {tpl.reportTitle} — {tpl.levelLabel}
                       </h3>
-                      <p style={{ margin: 0, fontSize: '0.82rem', color: '#64748b' }}>
+                      <p className="no-print" style={{ margin: 0, fontSize: '0.82rem', color: '#64748b' }}>
                         Pauta oficial de evaluación formativa para <strong>{currentPupilo.fullName}</strong> ({currentPupilo.levelName}).
                       </p>
                     </div>
                     <button
                       type="button"
+                      className="no-print"
                       onClick={() => window.print()}
                       style={{
                         background: '#4f46e5',
@@ -1127,8 +1261,18 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                     </button>
                   </div>
 
+                  <div className="no-print" style={{ marginBottom: '1rem' }}>
+                    <PrintConfigToolbar
+                      config={printConfig}
+                      onChange={updatePrintConfig}
+                      onReset={resetPrintConfig}
+                      theme="light"
+                      reportTitle="Formato de Hoja — Informe al Hogar / Personalidad"
+                    />
+                  </div>
+
                   {/* Escala de Evaluación */}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1.25rem', background: '#f8fafc', padding: '0.75rem 1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                  <div className="apoderado-avoid-break" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem', background: '#f8fafc', padding: '0.65rem 0.9rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
                     <span style={{ fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginRight: '0.5rem', alignSelf: 'center' }}>
                       Escala de Calificadores:
                     </span>
@@ -1138,9 +1282,9 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                         style={{
                           background: sc.bgColor,
                           color: sc.color,
-                          padding: '0.25rem 0.65rem',
+                          padding: '0.2rem 0.6rem',
                           borderRadius: '999px',
-                          fontSize: '0.75rem',
+                          fontSize: '0.73rem',
                           fontWeight: 800,
                           border: `1px solid ${sc.color}33`
                         }}
@@ -1151,74 +1295,101 @@ export const ApoderadoView: React.FC<ApoderadoViewProps> = ({ token }) => {
                   </div>
 
                   {/* Ámbitos y Núcleos / Áreas */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                     {tpl.ambitos.map(amb => (
-                      <div key={amb.id} style={{ border: '1px solid #e2e8f0', borderRadius: '12px', overflow: 'hidden' }}>
-                        {amb.ambitoTitle && (
-                          <div style={{ background: '#1e1b4b', color: '#ffffff', padding: '0.65rem 1rem', fontWeight: 800, fontSize: '0.85rem', letterSpacing: '0.4px' }}>
-                            {amb.ambitoTitle}
-                          </div>
-                        )}
-                        {amb.sections.map(sec => (
-                          <div key={sec.id}>
-                            <div style={{ background: '#eef2ff', color: '#312e81', padding: '0.55rem 1rem', fontWeight: 800, fontSize: '0.82rem', borderBottom: '1px solid #e0e7ff' }}>
-                              {sec.title}
-                            </div>
-                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.83rem' }}>
-                              <thead>
-                                <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase' }}>
-                                  <th style={{ padding: '0.5rem 0.85rem', textAlign: 'left' }}>Indicador de Evaluación</th>
-                                  <th style={{ padding: '0.5rem 0.65rem', textAlign: 'center', width: '90px' }}>1° Sem</th>
-                                  <th style={{ padding: '0.5rem 0.65rem', textAlign: 'center', width: '90px' }}>2° Sem</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {sec.indicators.map((ind, idx) => {
-                                  const v1 = sem1[ind.id] || '-';
-                                  const v2 = sem2[ind.id] || '-';
-                                  const st1 = v1 !== '-' ? getQualifierStyle(v1, tpl.category) : { color: '#94a3b8', bgColor: '#f1f5f9' };
-                                  const st2 = v2 !== '-' ? getQualifierStyle(v2, tpl.category) : { color: '#94a3b8', bgColor: '#f1f5f9' };
-                                  return (
-                                    <tr key={ind.id} style={{ borderBottom: '1px solid #f1f5f9', background: idx % 2 === 0 ? '#ffffff' : '#fafafa' }}>
-                                      <td style={{ padding: '0.6rem 0.85rem', color: '#1e293b', lineHeight: 1.4 }}>
-                                        {ind.oa && (
-                                          <span style={{ fontWeight: 800, color: '#4f46e5', marginRight: '0.35rem' }}>
-                                            ({ind.oa})
-                                          </span>
-                                        )}
-                                        {ind.text}
-                                      </td>
-                                      <td style={{ padding: '0.5rem 0.65rem', textAlign: 'center' }}>
-                                        <span style={{ display: 'inline-block', minWidth: '42px', padding: '2px 8px', borderRadius: '6px', fontWeight: 800, fontSize: '0.76rem', background: st1.bgColor, color: st1.color }}>
-                                          {v1}
+                      <div key={amb.id} className="apoderado-ambito-card" style={{ border: '1px solid #cbd5e1', borderRadius: '10px', overflow: 'hidden' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: denseFontSize, tableLayout: 'fixed' }}>
+                          <colgroup>
+                            <col style={{ width: '74%' }} />
+                            <col style={{ width: '13%' }} />
+                            <col style={{ width: '13%' }} />
+                          </colgroup>
+                          <thead className="apoderado-ambito-thead">
+                            {amb.ambitoTitle && (
+                              <tr>
+                                <th colSpan={3} style={{ background: '#1e1b4b', color: '#ffffff', padding: '0.55rem 0.85rem', fontWeight: 800, fontSize: '0.84rem', letterSpacing: '0.4px', textAlign: 'left' }}>
+                                  {amb.ambitoTitle}
+                                </th>
+                              </tr>
+                            )}
+                            <tr style={{ background: '#f8fafc', borderBottom: '1px solid #cbd5e1', color: '#475569', fontSize: '0.72rem', textTransform: 'uppercase' }}>
+                              <th style={{ padding: '0.45rem 0.85rem', textAlign: 'left', borderBottom: '1px solid #cbd5e1' }}>Núcleo / Indicadores de Evaluación</th>
+                              <th style={{ padding: '0.45rem 0.5rem', textAlign: 'center', borderBottom: '1px solid #cbd5e1', borderLeft: '1px solid #e2e8f0' }}>1° Sem</th>
+                              <th style={{ padding: '0.45rem 0.5rem', textAlign: 'center', borderBottom: '1px solid #cbd5e1', borderLeft: '1px solid #e2e8f0' }}>2° Sem</th>
+                            </tr>
+                          </thead>
+                          {amb.sections.map(sec => (
+                            <tbody
+                              key={sec.id}
+                              className={printConfig.keepSectionsTogether && sec.indicators.length <= 14 ? 'apoderado-section-tbody' : ''}
+                            >
+                              <tr>
+                                <th colSpan={3} style={{ background: '#eef2ff', color: '#312e81', padding: '0.48rem 0.85rem', fontWeight: 800, fontSize: '0.8rem', borderTop: '1px solid #cbd5e1', borderBottom: '1px solid #c7d2fe', textAlign: 'left' }}>
+                                  {sec.title}
+                                </th>
+                              </tr>
+                              {sec.indicators.map((ind, idx) => {
+                                const v1 = sem1[ind.id] || '-';
+                                const v2 = sem2[ind.id] || '-';
+                                const st1 = v1 !== '-' ? getQualifierStyle(v1, tpl.category) : { color: '#94a3b8', bgColor: '#f1f5f9' };
+                                const st2 = v2 !== '-' ? getQualifierStyle(v2, tpl.category) : { color: '#94a3b8', bgColor: '#f1f5f9' };
+                                return (
+                                  <tr key={ind.id} style={{ borderBottom: '1px solid #e2e8f0', background: idx % 2 === 0 ? '#ffffff' : '#fafafa', breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+                                    <td style={{ padding: denseCellPad, color: '#1e293b', lineHeight: 1.35, verticalAlign: 'middle' }}>
+                                      {ind.oa && (
+                                        <span style={{ fontWeight: 800, color: '#4f46e5', marginRight: '0.35rem' }}>
+                                          ({ind.oa})
                                         </span>
-                                      </td>
-                                      <td style={{ padding: '0.5rem 0.65rem', textAlign: 'center' }}>
-                                        <span style={{ display: 'inline-block', minWidth: '42px', padding: '2px 8px', borderRadius: '6px', fontWeight: 800, fontSize: '0.76rem', background: st2.bgColor, color: st2.color }}>
-                                          {v2}
-                                        </span>
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-                        ))}
+                                      )}
+                                      {ind.text}
+                                    </td>
+                                    <td style={{ padding: denseCellPad, textAlign: 'center', verticalAlign: 'middle', borderLeft: '1px solid #f1f5f9' }}>
+                                      <span style={{ display: 'inline-block', minWidth: '40px', padding: '2px 7px', borderRadius: '5px', fontWeight: 800, fontSize: '0.75rem', background: st1.bgColor, color: st1.color }}>
+                                        {v1}
+                                      </span>
+                                    </td>
+                                    <td style={{ padding: denseCellPad, textAlign: 'center', verticalAlign: 'middle', borderLeft: '1px solid #f1f5f9' }}>
+                                      <span style={{ display: 'inline-block', minWidth: '40px', padding: '2px 7px', borderRadius: '5px', fontWeight: 800, fontSize: '0.75rem', background: st2.bgColor, color: st2.color }}>
+                                        {v2}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          ))}
+                        </table>
                       </div>
                     ))}
                   </div>
 
                   {savedReport.observations && (
-                    <div style={{ marginTop: '1.25rem', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '1rem' }}>
+                    <div className="apoderado-avoid-break" style={{ marginTop: '1.1rem', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '0.9rem' }}>
                       <div style={{ fontSize: '0.8rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
                         Observaciones Generales del Profesor(a) Jefe / Educador(a):
                       </div>
-                      <div style={{ fontSize: '0.88rem', color: '#334155', whiteSpace: 'pre-line', lineHeight: 1.5 }}>
+                      <div style={{ fontSize: '0.86rem', color: '#334155', whiteSpace: 'pre-line', lineHeight: 1.45 }}>
                         {savedReport.observations}
                       </div>
                     </div>
                   )}
+
+                  <div className="apoderado-print-only apoderado-avoid-break" style={{ marginTop: '2.2rem', paddingTop: '0.5rem' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '2.5rem', textAlign: 'center', fontSize: '10px', color: '#334155' }}>
+                      <div>
+                        <div style={{ borderTop: '1px solid #0f172a', width: '75%', margin: '0 auto', paddingTop: '4px', fontWeight: 700 }}>
+                          {currentPupilo.profesorJefe || 'Profesor(a) Jefe / Educador(a)'}
+                        </div>
+                        <div style={{ fontSize: '9px', color: '#64748b' }}>Profesor(a) Jefe / Educador(a) de Párvulos</div>
+                      </div>
+                      <div>
+                        <div style={{ borderTop: '1px solid #0f172a', width: '75%', margin: '0 auto', paddingTop: '4px', fontWeight: 700 }}>
+                          Dirección / Unidad Técnico Pedagógica
+                        </div>
+                        <div style={{ fontSize: '9px', color: '#64748b' }}>Liceo Técnico Profesional Campanario</div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               );
             })()}

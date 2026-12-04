@@ -4,6 +4,8 @@ import { X, Printer, Settings, BarChart3, AlertTriangle, Users, Award, BookOpen,
 import { useAuth } from '../context/AuthContext';
 import type { CourseData, CourseSubject, StudentData } from './GradesOverview';
 import { roundGrade } from '../utils/gradeCalculations';
+import { PrintConfigToolbar } from './PrintConfigToolbar';
+import { usePrintConfig, getPaperDimensionsCss, getMarginCss } from '../utils/printSettings';
 
 interface PrintPanoramaReportModalProps {
   courseName: string;
@@ -26,7 +28,21 @@ export const PrintPanoramaReportModal: React.FC<PrintPanoramaReportModalProps> =
   const token = authContextToken || sessionStorage.getItem('ltp_token') || localStorage.getItem('ltp_token') || localStorage.getItem('token') || '';
 
   const [showConfig, setShowConfig] = useState<boolean>(false);
-  const [fontScale, setFontScale] = useState<'normal' | 'compact' | 'large'>('normal');
+  const [printConfig, updatePrintConfig, resetPrintConfig] = usePrintConfig('panorama_report', {
+    paperSize: 'letter',
+    orientation: 'landscape',
+    marginPreset: 'narrow',
+    scalePercent: 100,
+    density: 'normal',
+    keepSectionsTogether: true,
+    showOuterBorder: false
+  });
+  const fontScale: 'normal' | 'compact' | 'large' =
+    printConfig.density === 'compact' ? 'compact' : (printConfig.density === 'comfortable' ? 'large' : 'normal');
+  const setFontScale = (fs: 'normal' | 'compact' | 'large') =>
+    updatePrintConfig({ density: fs === 'compact' ? 'compact' : (fs === 'large' ? 'comfortable' : 'normal') });
+  const paperDim = getPaperDimensionsCss(printConfig.paperSize, printConfig.orientation);
+  const marginCss = getMarginCss(printConfig.marginPreset);
 
   const [schoolName, setSchoolName] = useState<string>('LICEO TÉCNICO PROFESIONAL CAMPANARIO MARCOS DELUCCHI FONCK');
   const [rbd, setRbd] = useState<string>('3941-1');
@@ -340,6 +356,17 @@ export const PrintPanoramaReportModal: React.FC<PrintPanoramaReportModalProps> =
           >
             <X size={17} />
           </button>
+        </div>
+        <div style={{ width: '100%' }}>
+          <PrintConfigToolbar
+            config={printConfig}
+            onChange={updatePrintConfig}
+            onReset={resetPrintConfig}
+            allowOrientationChange={true}
+            showDensity={false}
+            theme="dark"
+            reportTitle="Configurar Hoja del Panorama"
+          />
         </div>
       </div>
 
@@ -896,12 +923,12 @@ export const PrintPanoramaReportModal: React.FC<PrintPanoramaReportModalProps> =
         </div>
       </div>
 
-      {/* ESTILOS DE IMPRESIÓN OFICIAL LANDSCAPE AISLADOS */}
+      {/* ESTILOS DE IMPRESIÓN OFICIAL CONFIGURABLES */}
       <style>{`
         @media print {
           @page {
-            size: landscape;
-            margin: 4mm 4mm 4mm 4mm;
+            size: ${paperDim.cssSize};
+            margin: ${marginCss};
           }
 
           html, body {
@@ -942,12 +969,9 @@ export const PrintPanoramaReportModal: React.FC<PrintPanoramaReportModalProps> =
 
           .panorama-report-overlay {
             display: block !important;
-            position: absolute !important;
-            top: 0 !important;
-            left: 0 !important;
-            right: 0 !important;
+            position: static !important;
             width: 100% !important;
-            min-height: 100% !important;
+            height: auto !important;
             background: #ffffff !important;
             padding: 0 !important;
             margin: 0 !important;
@@ -966,11 +990,13 @@ export const PrintPanoramaReportModal: React.FC<PrintPanoramaReportModalProps> =
 
           .panorama-print-sheet {
             box-shadow: none !important;
-            border: none !important;
+            border: ${printConfig.showOuterBorder ? '1.5px solid #0f172a' : 'none'} !important;
             max-width: 100% !important;
             width: 100% !important;
             margin: 0 !important;
-            padding: 0 !important;
+            padding: ${printConfig.showOuterBorder ? '3mm' : '0'} !important;
+            zoom: ${printConfig.scalePercent / 100} !important;
+            box-sizing: border-box !important;
           }
 
           table {

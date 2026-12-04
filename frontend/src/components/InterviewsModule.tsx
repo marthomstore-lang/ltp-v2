@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   MessageSquare, Lock, Unlock, UserPlus, Send, CheckCircle, Clock,
   Plus, Trash2, Printer, Eye, Link as LinkIcon, Upload, FileText, Check, X,
@@ -6,6 +7,8 @@ import {
   Search, GraduationCap, Briefcase, Users, Phone, Sparkles, AlertTriangle
 } from 'lucide-react';
 import Swal from 'sweetalert2';
+import { PrintConfigToolbar } from './PrintConfigToolbar';
+import { usePrintConfig, getPaperDimensionsCss, getMarginCss } from '../utils/printSettings';
 
 interface InterviewsModuleProps {
   token: string;
@@ -95,6 +98,17 @@ const formatTimer = (totalSeconds: number) => {
 export const InterviewsModule: React.FC<InterviewsModuleProps> = ({ token }) => {
   const [interviews, setInterviews] = useState<any[]>([]);
   const [showModal, setShowModal] = useState(false);
+  const [printConfig, updatePrintConfig, resetPrintConfig] = usePrintConfig('interviews_acta', {
+    paperSize: 'letter',
+    orientation: 'portrait',
+    marginPreset: 'normal',
+    scalePercent: 100,
+    density: 'normal',
+    keepSectionsTogether: true,
+    showOuterBorder: false
+  });
+  const interviewPaper = getPaperDimensionsCss(printConfig.paperSize, printConfig.orientation);
+  const interviewMarginCss = getMarginCss(printConfig.marginPreset);
 
   // Búsqueda inteligente de entidades (Estudiantes, Funcionarios, Apoderados)
   const [searchFilterCategory, setSearchFilterCategory] = useState<'all' | 'students' | 'staff' | 'guardians'>('all');
@@ -2407,8 +2421,9 @@ export const InterviewsModule: React.FC<InterviewsModuleProps> = ({ token }) => 
       {/* ========================================================================= */}
       {/* MODAL PREVISUALIZAR E IMPRIMIR ACTA (FORMATO OFICIAL LTP v2.0) */}
       {/* ========================================================================= */}
-      {showPreviewModal && previewInterviewData && (
+      {showPreviewModal && previewInterviewData && createPortal((
         <div
+          className="interview-print-portal"
           style={{
             position: 'fixed',
             top: 0,
@@ -2424,13 +2439,71 @@ export const InterviewsModule: React.FC<InterviewsModuleProps> = ({ token }) => 
             padding: '1.5rem'
           }}
         >
+          <style>{`
+            @media print {
+              @page {
+                size: ${interviewPaper.cssSize};
+                margin: ${interviewMarginCss};
+              }
+              html, body {
+                background: #ffffff !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                height: auto !important;
+                overflow: visible !important;
+              }
+              body > #root {
+                display: none !important;
+              }
+              .interview-print-portal {
+                position: static !important;
+                inset: auto !important;
+                display: block !important;
+                width: 100% !important;
+                height: auto !important;
+                background: #ffffff !important;
+                backdrop-filter: none !important;
+                padding: 0 !important;
+                margin: 0 !important;
+                overflow: visible !important;
+              }
+              .interview-print-dialog {
+                position: static !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                max-height: none !important;
+                height: auto !important;
+                border-radius: 0 !important;
+                box-shadow: none !important;
+                overflow: visible !important;
+                display: block !important;
+              }
+              .interview-print-sheet {
+                overflow: visible !important;
+                height: auto !important;
+                padding: ${printConfig.showOuterBorder ? '6mm' : '0'} !important;
+                border: ${printConfig.showOuterBorder ? '1.5px solid #0f172a' : 'none'} !important;
+                zoom: ${printConfig.scalePercent / 100} !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
+              .interview-avoid-break {
+                break-inside: avoid !important;
+                page-break-inside: avoid !important;
+              }
+              .interview-print-portal .no-print {
+                display: none !important;
+              }
+            }
+          `}</style>
           <div
+            className="interview-print-dialog"
             style={{
               background: '#ffffff',
               borderRadius: '16px',
               width: '100%',
-              maxWidth: '850px',
-              maxHeight: '90vh',
+              maxWidth: '900px',
+              maxHeight: '92vh',
               display: 'flex',
               flexDirection: 'column',
               boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)',
@@ -2439,53 +2512,65 @@ export const InterviewsModule: React.FC<InterviewsModuleProps> = ({ token }) => 
           >
             {/* Header del Preview */}
             <div
+              className="no-print"
               style={{
-                padding: '1rem 1.75rem',
+                padding: '0.85rem 1.5rem',
                 borderBottom: '1px solid #e2e8f0',
                 display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
+                flexDirection: 'column',
+                gap: '0.65rem',
                 background: '#f8fafc'
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Printer size={18} color="#4f46e5" />
-                <h4 style={{ margin: 0, fontWeight: 700, color: '#1e293b' }}>
-                  Acta Oficial de Entrevista — {previewInterviewData.id}
-                </h4>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <Printer size={18} color="#4f46e5" />
+                  <h4 style={{ margin: 0, fontWeight: 700, color: '#1e293b' }}>
+                    Acta Oficial de Entrevista — {previewInterviewData.id}
+                  </h4>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    style={{
+                      background: '#4f46e5',
+                      color: '#fff',
+                      fontSize: '0.82rem',
+                      padding: '0.45rem 0.95rem',
+                      borderRadius: '8px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontWeight: 600
+                    }}
+                  >
+                    <Printer size={14} /> Imprimir / PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPreviewModal(false)}
+                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
               </div>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  style={{
-                    background: '#4f46e5',
-                    color: '#fff',
-                    fontSize: '0.82rem',
-                    padding: '0.45rem 0.95rem',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontWeight: 600
-                  }}
-                >
-                  <Printer size={14} /> Imprimir / PDF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPreviewModal(false)}
-                  style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}
-                >
-                  <X size={20} />
-                </button>
-              </div>
+              <PrintConfigToolbar
+                config={printConfig}
+                onChange={updatePrintConfig}
+                onReset={resetPrintConfig}
+                theme="light"
+                showDensity={false}
+                showSectionKeepToggle={false}
+                reportTitle="Formato de Hoja — Acta de Entrevista"
+              />
             </div>
 
             {/* Contenido Imprimible del Acta */}
-            <div style={{ padding: '2.5rem', overflowY: 'auto', fontSize: '0.88rem', color: '#1e293b' }}>
+            <div className="interview-print-sheet" style={{ padding: '2.25rem', overflowY: 'auto', fontSize: '0.88rem', color: '#1e293b' }}>
               {/* Membrete */}
               <div style={{ textAlign: 'center', borderBottom: '2px solid #0f172a', paddingBottom: '1rem', marginBottom: '1.5rem' }}>
                 <h2 style={{ fontSize: '1.25rem', fontWeight: 800, margin: 0, textTransform: 'uppercase' }}>
@@ -2600,7 +2685,7 @@ export const InterviewsModule: React.FC<InterviewsModuleProps> = ({ token }) => 
               )}
 
               {/* Firmas */}
-              <div style={{ marginTop: '3.5rem', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '2rem', textAlign: 'center' }}>
+              <div className="interview-avoid-break" style={{ marginTop: '3.5rem', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '2rem', textAlign: 'center' }}>
                 <div>
                   <div style={{ borderTop: '1px solid #0f172a', width: '80%', margin: '0 auto', paddingTop: '0.5rem' }}>
                     <strong>{previewInterviewData.interviewer_name}</strong>
@@ -2617,7 +2702,7 @@ export const InterviewsModule: React.FC<InterviewsModuleProps> = ({ token }) => 
             </div>
           </div>
         </div>
-      )}
+      ), document.body)}
 
 
       {/* ========================================================================= */}

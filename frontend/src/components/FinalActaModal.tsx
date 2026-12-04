@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { X, Printer, Settings, Award, AlertCircle, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { roundGrade, calculateAverage, numberToConcept } from '../utils/gradeCalculations';
+import { PrintConfigToolbar } from './PrintConfigToolbar';
+import { usePrintConfig, getPaperDimensionsCss, getMarginCss } from '../utils/printSettings';
 
 interface SubjectColumn {
   colNumber: number;
@@ -91,6 +93,17 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [actaData, setActaData] = useState<ActaData | null>(null);
   const [showConfig, setShowConfig] = useState<boolean>(false);
+  const [printConfig, updatePrintConfig, resetPrintConfig] = usePrintConfig('acta_final_mineduc', {
+    paperSize: 'legal',
+    orientation: 'landscape',
+    marginPreset: 'narrow',
+    scalePercent: 100,
+    density: 'compact',
+    keepSectionsTogether: true,
+    showOuterBorder: false
+  });
+  const paperDim = getPaperDimensionsCss(printConfig.paperSize, printConfig.orientation);
+  const marginCss = getMarginCss(printConfig.marginPreset);
 
   // Formulario de ajustes de impresión / metadatos oficiales
   const [editableDecretoEval, setEditableDecretoEval] = useState<string>('Decreto N° 67 / 2018');
@@ -455,6 +468,19 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
             <X size={18} />
           </button>
         </div>
+      </div>
+
+      {/* CONFIGURACIÓN DE HOJA Y ESCALA DEL ACTA OFICIAL (OCULTA AL IMPRIMIR) */}
+      <div className="no-print" style={{ padding: '0.5rem 1.5rem', backgroundColor: '#0f172a', borderBottom: '1px solid #334155' }}>
+        <PrintConfigToolbar
+          config={printConfig}
+          onChange={updatePrintConfig}
+          onReset={resetPrintConfig}
+          allowOrientationChange={true}
+          showDensity={false}
+          theme="dark"
+          reportTitle="Configurar Hoja y Escala del Acta Final"
+        />
       </div>
 
       {/* PANEL DESPLEGABLE DE METADATOS Y FIRMAS (OCULTO AL IMPRIMIR) */}
@@ -1045,12 +1071,12 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
         )}
       </div>
 
-      {/* ESTILOS DE IMPRESIÓN OFICIAL LANDSCAPE */}
+      {/* ESTILOS DE IMPRESIÓN OFICIAL CONFIGURABLES */}
       <style>{`
         @media print {
           @page {
-            size: landscape;
-            margin: 3mm 4mm 3mm 4mm;
+            size: ${paperDim.cssSize};
+            margin: ${marginCss};
           }
 
           html, body {
@@ -1099,6 +1125,7 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
           .no-print,
           .no-print * {
             display: none !important;
+            visibility: hidden !important;
             height: 0 !important;
             padding: 0 !important;
             margin: 0 !important;
@@ -1111,6 +1138,7 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
             margin: 0 !important;
             padding: 0 !important;
             overflow: visible !important;
+            zoom: ${printConfig.scalePercent / 100} !important;
           }
 
           .acta-table-scroll-container {
@@ -1124,9 +1152,19 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
             break-inside: auto !important;
           }
 
+          .acta-table-scroll-container thead {
+            display: table-header-group !important;
+          }
+
+          .acta-table-scroll-container tr {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+
           .acta-page {
             box-sizing: border-box !important;
             overflow: visible !important;
+            border: ${printConfig.showOuterBorder ? '1.5px solid #0f172a' : 'none'} !important;
           }
 
           .acta-page-1 {
@@ -1134,8 +1172,8 @@ export const FinalActaModal: React.FC<FinalActaModalProps> = ({
             break-before: avoid !important;
             page-break-after: always !important;
             break-after: page !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
+            page-break-inside: auto !important;
+            break-inside: auto !important;
             overflow: visible !important;
           }
 
