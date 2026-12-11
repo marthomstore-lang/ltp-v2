@@ -22,6 +22,7 @@ import curriculumPlansRouter from './curriculumPlans';
 import schedulesRouter from './schedules';
 import tpInternshipsRouter from './tpInternships';
 import pedagogicalTripsRouter from './pedagogicalTrips';
+import { buildSchoolOverviewPayload } from '../utils/schoolOverviewBuilder';
 
 const router = Router();
 
@@ -6352,6 +6353,146 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
   } catch (err) {
     console.error('Error al generar panorama de notas:', err);
     res.status(500).json({ error: 'Error al consultar panorama de notas desde Supabase.' });
+  }
+});
+
+// GET /api/reports/school-overview - Panorama Consolidado del Establecimiento (Liceo Completo)
+router.get('/reports/school-overview', authMiddleware, async (req: Request, res: Response) => {
+  const selectedYear = parseInt(String(req.query.year || '2026'), 10) || 2026;
+  const selectedPeriod = String(req.query.period || 'Anual').trim() || 'Anual';
+
+  try {
+    const [
+      studentsRes,
+      coursesRes,
+      subjectsRes,
+      gradesRes,
+      assignmentsRes,
+      dbOrdersRes,
+      persRes,
+      obsRes,
+      passesRes,
+      interviewsRes,
+      callsRes,
+      instHelper,
+      pieAccess
+    ] = await Promise.all([
+      query(
+        `SELECT * FROM students
+         WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1
+         ORDER BY list_number ASC, full_name ASC`,
+        [selectedYear]
+      ).catch(async () => {
+        return await query(`SELECT * FROM students ORDER BY list_number ASC, full_name ASC`).catch(() => ({ rows: [] }));
+      }),
+      query(`SELECT id, name, teacher, COALESCE(academic_year, 2026) as academic_year FROM courses WHERE COALESCE(academic_year, 2026) = $1`, [selectedYear]).catch(() => ({ rows: [] })),
+      query(`SELECT * FROM subjects ORDER BY id ASC`).catch(() => ({ rows: [] })),
+      query(
+        `SELECT g.id, g.student_id, g.grade_column_id,
+                COALESCE(g.grade_value, g.score) as effective_grade_value,
+                COALESCE(CAST(gc.subject_id AS TEXT), CAST(g.subject_id AS TEXT), '1') as subject_id,
+                COALESCE(gc.title, g.evaluation_name, 'Nota') as col_title,
+                COALESCE(gc.period, g.period, '1er Semestre') as effective_period,
+                COALESCE(gc.position, 1) as col_position,
+                COALESCE(gc.weighting, 0) as col_weighting,
+                COALESCE(s.name, g.subject_name, '') as subject_name
+         FROM grades g
+         LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
+         LEFT JOIN subjects s ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(s.id AS TEXT)
+         WHERE (g.academic_year = $1 OR gc.academic_year = $1 OR g.academic_year IS NULL)
+           AND COALESCE(g.grade_value, g.score) > 0
+         ORDER BY gc.position ASC, g.id ASC`,
+        [selectedYear]
+      ).catch(() => ({ rows: [] })),
+      query(`SELECT * FROM teacher_assignments WHERE (academic_year = $1 OR academic_year IS NULL)`, [selectedYear]).catch(() => ({ rows: [] })),
+      query("SELECT config_value FROM system_settings WHERE (id = 'SET-COURSE-SUBJ-ORDER' OR config_key = 'course_subject_orders') AND config_value != '{}' AND length(config_value) > 2 ORDER BY length(config_value) DESC LIMIT 1").catch(() => ({ rows: [] })),
+      query("SELECT config_value FROM system_settings WHERE id = 'SET-PERSONALITY-REPORTS' OR config_key = 'personality_reports_v2' ORDER BY updated_at DESC LIMIT 1").catch(() => ({ rows: [] })),
+      query('SELECT student_id, type FROM student_observations').catch(async () => {
+        return await query('SELECT student_id, type FROM observations').catch(() => ({ rows: [] }));
+      }),
+      query('SELECT student_id, student_run, status, academic_year FROM student_passes').catch(() => ({ rows: [] })),
+      query('SELECT student_id, interviewee_run FROM interviews').catch(() => ({ rows: [] })),
+      query('SELECT student_id, student_run, academic_year FROM guardian_calls').catch(() => ({ rows: [] })),
+      getInstitutionalSettingsHelper().catch(() => ({})),
+      getPieCourseAccessForUser(req.user).catch(() => ({ isPieRestricted: false, allowedCourses: [], professionalName: '' }))
+    ]);
+
+    let studentsList = (studentsRes.rows || []).filter(
+      (s: any) => Number(s.anno || s.academic_year || s.entry_year || 2026) === selectedYear
+    );
+    let coursesList = coursesRes.rows || [];
+
+    // Regla de privacidad PIE si el profesional está restringido a cursos específicos
+    if (pieAccess.isPieRestricted) {
+      const normProf = normalizePieText(pieAccess.professionalName);
+      studentsList = studentsList.filter((s: any) => {
+        const stC = getNormalizedStudentCourse(s);
+        const stRaw = String(s.desc_grado || '').trim();
+        const stPie = normalizePieText(s.profesor_pie);
+        if (normProf && stPie && stPie === normProf) return true;
+        return pieAccess.allowedCourses.some(ac => coursesMatchPie(stC, ac) || coursesMatchPie(stRaw, ac));
+      });
+      coursesList = coursesList.filter((c: any) =>
+        pieAccess.allowedCourses.some(ac => coursesMatchPie(String(c.name || ''), ac))
+      );
+    }
+
+    let courseOrdersMap: Record<string, any[]> = {};
+    try {
+      if (dbOrdersRes.rows?.[0]?.config_value) {
+        const raw = dbOrdersRes.rows[0].config_value;
+        courseOrdersMap = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      }
+    } catch (_) {}
+
+    let personalityReportsMap: Record<string, any> = {};
+    try {
+      if (persRes.rows?.[0]?.config_value) {
+        const rawP = persRes.rows[0].config_value;
+        personalityReportsMap = typeof rawP === 'string' ? JSON.parse(rawP) : rawP;
+      }
+    } catch (_) {}
+
+    const ih = (instHelper || {}) as Record<string, any>;
+    const institutional = {
+      schoolName: (ih.schoolName || 'LICEO TÉCNICO PROFESIONAL CAMPANARIO MARCOS DELUCCHI FONCK').toUpperCase(),
+      rbd: ih.rbd || '3941-1',
+      commune: (ih.commune || 'Yungay').toUpperCase(),
+      region: (ih.region || 'Región de Ñuble').toUpperCase(),
+      directorName: (ih.directorName || 'Dirección del Establecimiento').toUpperCase(),
+      utpName: (ih.utpName || 'Unidad Técnico Pedagógica').toUpperCase(),
+      inspectorGeneralName: (ih.inspectorGeneralName || 'Inspectoría General').toUpperCase()
+    };
+
+    const payload = buildSchoolOverviewPayload({
+      year: selectedYear,
+      period: selectedPeriod,
+      students: studentsList,
+      courses: coursesList,
+      subjects: subjectsRes.rows || [],
+      grades: gradesRes.rows || [],
+      assignments: assignmentsRes.rows || [],
+      courseOrdersMap,
+      personalityReportsMap,
+      observations: obsRes.rows || [],
+      passes: passesRes.rows || [],
+      interviews: interviewsRes.rows || [],
+      calls: callsRes.rows || [],
+      institutional,
+      helpers: {
+        normalizeKey: normalizeSubjectOrCourseKey,
+        getEquivalentSubjectKeys,
+        getCanonicalSubjectForCourse: getCanonicalSubjectForCourseHelper,
+        getNormalizedCourse: getNormalizedStudentCourse,
+        sortCourses: sortCoursesListHelper,
+        isRetired: isStudentRetiredHelper
+      }
+    });
+
+    res.json(payload);
+  } catch (err) {
+    console.error('Error al generar Panorama del Establecimiento:', err);
+    res.status(500).json({ error: 'Error al generar el Panorama del Establecimiento desde Supabase.' });
   }
 });
 

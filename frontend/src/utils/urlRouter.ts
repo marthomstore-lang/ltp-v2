@@ -10,6 +10,7 @@ export type AdminTabId =
   | 'communications'
   | 'grades'
   | 'overview'
+  | 'school_overview'
   | 'personality_reports'
   | 'computer_lab'
   | 'evaluations_pie'
@@ -42,6 +43,7 @@ export const ADMIN_TAB_TO_PATH: Record<AdminTabId, string> = {
   communications: '/comunicaciones',
   grades: '/calificaciones/planilla',
   overview: '/calificaciones/panorama',
+  school_overview: '/calificaciones/panorama-establecimiento',
   personality_reports: '/informes-personalidad',
   computer_lab: '/sala-computacion',
   evaluations_pie: '/evaluaciones-pie',
@@ -155,6 +157,7 @@ export const ADMIN_TAB_TITLES: Record<AdminTabId, string> = {
   communications: 'Centro de Comunicaciones y Registro de Envíos — LTP',
   grades: 'Libro de Calificaciones — LTP',
   overview: 'Panorama de Notas y Jefatura — LTP',
+  school_overview: 'Panorama del Establecimiento — LTP',
   personality_reports: 'Informes al Hogar y Personalidad (PK a 4°M) — LTP',
   computer_lab: 'Sala de Computación — LTP',
   evaluations_pie: 'Evaluaciones & PIE — LTP',
@@ -183,6 +186,8 @@ const BASE_PATH_TO_ADMIN_TAB: Record<string, AdminTabId> = {
   '/calificaciones/planilla': 'grades',
   '/calificaciones/panorama': 'overview',
   '/panorama-notas': 'overview',
+  '/calificaciones/panorama-establecimiento': 'school_overview',
+  '/panorama-establecimiento': 'school_overview',
   '/informes-personalidad': 'personality_reports',
   '/informes-hogar': 'personality_reports',
   '/sala-computacion': 'computer_lab',
@@ -311,6 +316,7 @@ export function syncAdminUrl(tab: AdminTabId, replace = false): void {
   const isSameModuleSublink =
     tab !== 'grades' &&
     tab !== 'overview' &&
+    tab !== 'school_overview' &&
     currentPath.startsWith(basePrefix + '/') &&
     MODULE_SUBPATHS[tab] !== undefined;
 

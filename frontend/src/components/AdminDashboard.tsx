@@ -1,6 +1,6 @@
 import React, { useState, useEffect, Suspense, lazy, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Users, GraduationCap, FileText, ClipboardList, Shield, LogOut, MessageSquare, Award, FolderOpen, Briefcase, Settings, Monitor, TrendingUp, Printer, ArrowUpDown, Search, Bell, Activity, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Globe, Lock, Filter, KeyRound, BookOpen, UserCheck, UserX, Heart, User, Puzzle, Calendar, Clock, PenTool, ShieldAlert, FileCheck2, Compass, Eye, Palette, ArrowLeft, Home, Send, RefreshCw, X, PhoneCall, CalendarDays, Sparkles, Menu, CornerDownLeft, ArrowRight } from 'lucide-react';
+import { Users, GraduationCap, FileText, ClipboardList, Shield, LogOut, MessageSquare, Award, FolderOpen, Briefcase, Settings, Monitor, TrendingUp, Printer, ArrowUpDown, Search, Bell, Activity, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Globe, Lock, Filter, KeyRound, BookOpen, UserCheck, UserX, Heart, User, Puzzle, Calendar, Clock, PenTool, ShieldAlert, FileCheck2, Compass, Eye, Palette, ArrowLeft, Home, Send, RefreshCw, X, PhoneCall, CalendarDays, Sparkles, Menu, CornerDownLeft, ArrowRight, Building2 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { InstitutionalPlatformsSection, WelcomeBanner } from './InstitutionalPlatformsSection';
 import { ExecutiveOverviewSection } from './ExecutiveOverviewSection';
@@ -12,6 +12,7 @@ import { isUserDirective } from '../utils/roles';
 const StudentWindow = lazy(() => import('./StudentWindow').then(m => ({ default: m.StudentWindow })));
 const GradesSheet = lazy(() => import('./GradesSheet').then(m => ({ default: m.GradesSheet })));
 const GradesOverview = lazy(() => import('./GradesOverview').then(m => ({ default: m.GradesOverview })));
+const SchoolOverviewModule = lazy(() => import('./SchoolOverviewModule').then(m => ({ default: m.SchoolOverviewModule })));
 const InterviewsModule = lazy(() => import('./InterviewsModule').then(m => ({ default: m.InterviewsModule })));
 const ObservationsModule = lazy(() => import('./ObservationsModule').then(m => ({ default: m.ObservationsModule })));
 const AdministrationModule = lazy(() => import('./AdministrationModule').then(m => ({ default: m.AdministrationModule })));
@@ -130,7 +131,7 @@ export const AdminDashboard: React.FC = () => {
     try {
       localStorage.removeItem('ltp_admin_tab');
       const saved = sessionStorage.getItem('ltp_admin_tab');
-      if (saved && ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'interviews', 'observations', 'staff', 'admin_docs', 'library', 'permissions', 'config', 'audit', 'inspector_passes', 'pedagogical_trips'].includes(saved)) {
+      if (saved && ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'school_overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'interviews', 'observations', 'staff', 'admin_docs', 'library', 'permissions', 'config', 'audit', 'inspector_passes', 'pedagogical_trips'].includes(saved)) {
         return saved as AdminTabId;
       }
     } catch {}
@@ -138,9 +139,13 @@ export const AdminDashboard: React.FC = () => {
   });
   const [tabHistory, setTabHistory] = useState<AdminTabId[]>([]);
 
-  const [gradesSubTab, setGradesSubTab] = useState<'courses' | 'sheet' | 'overview'>(() =>
-    getAdminTabFromUrl() === 'overview' ? 'overview' : 'sheet'
-  );
+  const [gradesSubTab, setGradesSubTab] = useState<'courses' | 'sheet' | 'overview' | 'school_overview'>(() => {
+    const uTab = getAdminTabFromUrl();
+    if (uTab === 'school_overview') return 'school_overview';
+    if (uTab === 'overview') return 'overview';
+    return 'sheet';
+  });
+  const [overviewCourseFocus, setOverviewCourseFocus] = useState<string | undefined>(undefined);
   const [selectedCourseSubject, setSelectedCourseSubject] = useState<{
     courseName: string;
     subjectName: string;
@@ -152,16 +157,18 @@ export const AdminDashboard: React.FC = () => {
       sessionStorage.setItem('ltp_admin_tab', activeTab);
     } catch {}
     syncAdminUrl(activeTab);
-    if (activeTab === 'overview' && gradesSubTab !== 'overview') {
+    if (activeTab === 'school_overview' && gradesSubTab !== 'school_overview') {
+      setGradesSubTab('school_overview');
+    } else if (activeTab === 'overview' && gradesSubTab !== 'overview') {
       setGradesSubTab('overview');
-    } else if (activeTab === 'grades' && gradesSubTab === 'overview') {
+    } else if (activeTab === 'grades' && (gradesSubTab === 'overview' || gradesSubTab === 'school_overview')) {
       setGradesSubTab('sheet');
     }
   }, [activeTab]);
 
   useEffect(() => {
     const handleNav = (e: any) => {
-      if (e.detail && ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'interviews', 'observations', 'staff', 'admin_docs', 'library', 'permissions', 'config', 'audit', 'inspector_passes', 'pedagogical_trips', 'curriculum_plans', 'practicas_tp'].includes(e.detail)) {
+      if (e.detail && ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'school_overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'interviews', 'observations', 'staff', 'admin_docs', 'library', 'permissions', 'config', 'audit', 'inspector_passes', 'pedagogical_trips', 'curriculum_plans', 'practicas_tp'].includes(e.detail)) {
         setActiveTab(prev => {
           if (prev !== e.detail) {
             setTabHistory(hist => [...hist.slice(-15), prev]);
@@ -185,6 +192,7 @@ export const AdminDashboard: React.FC = () => {
     communications: 'communications',
     grades: 'grades',
     overview: 'overview',
+    school_overview: 'overview',
     personality_reports: 'personality_reports',
     computer_lab: 'computer_lab',
     evaluations_pie: 'evaluations_pie',
@@ -206,20 +214,20 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const rolePermissions: Record<string, string[]> = {
-    Admin: ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'staff', 'admin_docs', 'library', 'permissions', 'config', 'audit', 'inspector_passes', 'pedagogical_trips', 'course_messaging', 'guardian_calls'],
-    Director: ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'staff', 'admin_docs', 'library', 'inspector_passes', 'pedagogical_trips', 'course_messaging', 'guardian_calls'],
-    Docente: ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'inspector_passes', 'admin_docs', 'library', 'pedagogical_trips', 'course_messaging', 'guardian_calls'],
+    Admin: ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'school_overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'staff', 'admin_docs', 'library', 'permissions', 'config', 'audit', 'inspector_passes', 'pedagogical_trips', 'course_messaging', 'guardian_calls'],
+    Director: ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'school_overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'staff', 'admin_docs', 'library', 'inspector_passes', 'pedagogical_trips', 'course_messaging', 'guardian_calls'],
+    Docente: ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'school_overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'inspector_passes', 'admin_docs', 'library', 'pedagogical_trips', 'course_messaging', 'guardian_calls'],
     Comunicaciones: ['home', 'communications', 'students', 'apoderados', 'computer_lab', 'pedagogical_trips', 'admin_docs', 'course_messaging', 'guardian_calls'],
     EncargadoCRA: ['home', 'students', 'apoderados', 'communications', 'library', 'inspector_passes', 'admin_docs', 'guardian_calls'],
     Bibliotecario: ['home', 'computer_lab', 'evaluations_pie', 'library', 'admin_docs'],
     Entrevistador: ['home', 'students', 'communications', 'computer_lab', 'evaluations_pie', 'interviews', 'observations', 'admin_docs', 'course_messaging', 'guardian_calls'],
     Administrativo: ['home', 'students', 'apoderados', 'communications', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'practicas_tp', 'admin_docs', 'library', 'inspector_passes', 'pedagogical_trips', 'guardian_calls'],
-    Profesionales: ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'inspector_passes', 'admin_docs', 'library', 'pedagogical_trips', 'course_messaging', 'guardian_calls'],
-    Asistente: ['home', 'students', 'apoderados', 'communications', 'overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'admin_docs', 'library', 'inspector_passes', 'pedagogical_trips', 'guardian_calls'],
-    'Asistente de la Educación': ['home', 'students', 'apoderados', 'communications', 'overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'admin_docs', 'library', 'inspector_passes', 'pedagogical_trips', 'guardian_calls'],
+    Profesionales: ['home', 'students', 'apoderados', 'communications', 'grades', 'overview', 'school_overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'inspector_passes', 'admin_docs', 'library', 'pedagogical_trips', 'course_messaging', 'guardian_calls'],
+    Asistente: ['home', 'students', 'apoderados', 'communications', 'overview', 'school_overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'admin_docs', 'library', 'inspector_passes', 'pedagogical_trips', 'guardian_calls'],
+    'Asistente de la Educación': ['home', 'students', 'apoderados', 'communications', 'overview', 'school_overview', 'personality_reports', 'computer_lab', 'evaluations_pie', 'mineduc_reports', 'curriculum_plans', 'practicas_tp', 'interviews', 'observations', 'admin_docs', 'library', 'inspector_passes', 'pedagogical_trips', 'guardian_calls'],
     Apoderado: ['home', 'admin_docs'],
     Estudiante: ['home', 'admin_docs'],
-    Visita: ['home', 'computer_lab', 'evaluations_pie', 'overview', 'admin_docs']
+    Visita: ['home', 'computer_lab', 'evaluations_pie', 'overview', 'school_overview', 'admin_docs']
   };
 
   const currentRole = user?.role || 'Admin';
@@ -324,6 +332,7 @@ export const AdminDashboard: React.FC = () => {
       communications: 'Centro de Comunicaciones y Registro Oficial de Envíos',
       grades: 'Libro de Calificaciones Ponderadas',
       overview: 'Panorama de Notas & Reporte de Jefatura',
+      school_overview: 'Panorama Completo del Establecimiento',
       personality_reports: 'Informes al Hogar e Informes de Personalidad',
       computer_lab: 'Reserva Sala de Computación & Horarios',
       evaluations_pie: 'Portal de Evaluaciones & Integración PIE',
@@ -943,6 +952,7 @@ export const AdminDashboard: React.FC = () => {
     { id: 'communications', title: 'Centro de Comunicaciones & Registro de Envíos', subtitle: 'Mensajería institucional, circulares y bitácora de entrega', category: 'Comunicaciones', keywords: ['comunicaciones', 'mensajes', 'correos', 'envios', 'notificaciones', 'quien se envio', 'circulares'], icon: Send },
     { id: 'grades', title: 'Libro Digital de Calificaciones Ponderadas', subtitle: 'Calificaciones, promedios, ponderaciones y registro docente', category: 'Gestión Académica & Aula', keywords: ['notas', 'calificaciones', 'ponderaciones', 'promedios', 'libro de clases', 'evaluaciones', 'examenes', 'libro digital'], icon: ClipboardList },
     { id: 'overview', title: 'Panorama General de Notas & Jefatura', subtitle: 'Alertas tempranas, promedios por curso y reportes ejecutivos', category: 'Gestión Académica & Aula', keywords: ['panorama', 'jefatura', 'resumen de notas', 'alertas academicas', 'promedio curso', 'desempeño'], icon: TrendingUp },
+    { id: 'school_overview', title: 'Panorama del Establecimiento (Liceo Completo)', subtitle: 'Vista global consolidada de promovidos, reprobados, retirados y asistencia', category: 'Gestión Académica & Aula', keywords: ['panorama establecimiento', 'establecimiento', 'liceo', 'promovidos', 'reprobados', 'retirados', 'decreto 67', 'resumen anual'], icon: Building2 },
     { id: 'curriculum_plans', title: 'Planificaciones Curriculares & Asistente IA', subtitle: 'Planificación anual, unidades, clases y asistente pedagógico IA', category: 'Gestión Académica & Aula', keywords: ['planificaciones', 'ia', 'inteligencia artificial', 'curriculo', 'oas', 'clase a clase', 'unidades', 'anual'], icon: CalendarDays },
     { id: 'practicas_tp', title: 'Matrículas de Práctica Profesional TP (4° Medio)', subtitle: 'Registro oficial de prácticas, empresas, maestros guías y seguro escolar D.S. 313', category: 'Gestión Académica & Aula', keywords: ['practicas', 'practica profesional', 'tecnico profesional', 'tp', '4 medio', 'cuarto medio', 'mecanica', 'parvulos', 'empresas', 'convenios', 'titulacion', 'seguro escolar'], icon: Briefcase },
     { id: 'curriculum_plans_schedules', title: 'Horarios Escolares & Distribución de Aulas', subtitle: 'Distribución horaria por curso, profesor y bloque pedagógico', category: 'Gestión Académica & Aula', keywords: ['horarios', 'bloques', 'salas', 'aulas', 'profesores', 'distribucion', 'asignaturas', 'horas'], icon: Clock },
@@ -1241,6 +1251,7 @@ export const AdminDashboard: React.FC = () => {
                activeTab === 'home' ? 'Dashboard' :
                activeTab === 'grades' ? 'Calificaciones' :
                activeTab === 'overview' ? 'Panorama' :
+               activeTab === 'school_overview' ? 'Panorama Liceo' :
                activeTab === 'evaluations_pie' ? 'Evaluaciones' :
                activeTab === 'curriculum_plans' ? 'Planificaciones' :
                activeTab === 'practicas_tp' ? 'Prácticas TP' :
@@ -1467,6 +1478,7 @@ export const AdminDashboard: React.FC = () => {
               items: [
                 { id: 'grades', label: 'Libro de Calificaciones', icon: ClipboardList },
                 { id: 'overview', label: 'Panorama & Jefatura', icon: TrendingUp },
+                { id: 'school_overview', label: 'Panorama Establecimiento', icon: Building2 },
                 { id: 'evaluations_pie', label: 'Evaluaciones & PIE', icon: Puzzle },
                 { id: 'mineduc_reports', label: 'Informes PIE (Dec. 170)', icon: FileCheck2 },
                 { id: 'curriculum_plans', label: 'Planificaciones & Asistente IA', icon: CalendarDays },
@@ -3186,7 +3198,7 @@ export const AdminDashboard: React.FC = () => {
         )}
 
         {/* VISTA 3: APARTADO ÚNICO DE CALIFICACIONES Y REPORTES POR ASIGNATURA */}
-        {(activeTab === 'grades' || activeTab === 'overview') && (
+        {(activeTab === 'grades' || activeTab === 'overview' || activeTab === 'school_overview') && (
           <div>
             <div className="sub-nav-tabs" style={{
               display: 'flex',
@@ -3276,6 +3288,31 @@ export const AdminDashboard: React.FC = () => {
                   <TrendingUp size={17} /> Panorama y Reporte por Asignatura
                 </button>
               )}
+              {canAccess('overview') && (
+                <button
+                  onClick={() => {
+                    setGradesSubTab('school_overview');
+                    navigateToTab('school_overview', 'Panorama del Establecimiento');
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    padding: '0.55rem 1.25rem',
+                    borderRadius: '9px',
+                    border: gradesSubTab === 'school_overview' ? '1px solid #bfdbfe' : '1px solid transparent',
+                    fontWeight: 800,
+                    fontSize: '0.88rem',
+                    cursor: 'pointer',
+                    background: gradesSubTab === 'school_overview' ? '#ffffff' : 'transparent',
+                    color: gradesSubTab === 'school_overview' ? '#1e3a8a' : '#64748b',
+                    boxShadow: gradesSubTab === 'school_overview' ? '0 2px 6px rgba(30, 58, 138, 0.12)' : 'none',
+                    transition: 'transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease-out, border-color 0.18s ease-out'
+                  }}
+                >
+                  <Building2 size={17} /> Panorama del Establecimiento
+                </button>
+              )}
               {canAccess('personality_reports') && (
                 <button
                   onClick={() => {
@@ -3322,8 +3359,17 @@ export const AdminDashboard: React.FC = () => {
                     : undefined
                 }
               />
+            ) : gradesSubTab === 'school_overview' && canAccess('overview') ? (
+              <SchoolOverviewModule
+                token={token || ''}
+                onSelectCourseForDetail={(courseName) => {
+                  setOverviewCourseFocus(courseName);
+                  setGradesSubTab('overview');
+                  navigateToTab('overview', 'Panorama y Reporte por Asignatura');
+                }}
+              />
             ) : (
-              <GradesOverview token={token || ''} />
+              <GradesOverview token={token || ''} initialCourseName={overviewCourseFocus} />
             )}
           </div>
         )}

@@ -96,9 +96,10 @@ export interface CourseData {
 
 interface GradesOverviewProps {
   token: string;
+  initialCourseName?: string;
 }
 
-export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
+export const GradesOverview: React.FC<GradesOverviewProps> = ({ token, initialCourseName }) => {
   const { user, token: authCtxToken } = useAuth();
   const isAdminOrDirective = user?.role === 'Admin' || user?.role === 'Director' || isUserDirective(user);
   const isAdmin = isAdminOrDirective;
@@ -106,7 +107,7 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
 
   // FILTROS PRINCIPALES DE ENCABEZADO
   const [selectedYear, setSelectedYear] = useState<string>('2026');
-  const [selectedCourse, setSelectedCourse] = useState<string>('');
+  const [selectedCourse, setSelectedCourse] = useState<string>(initialCourseName || '');
   const [selectedPeriod, setSelectedPeriod] = useState<string>('1er Semestre');
   const [onlyRedGrades, setOnlyRedGrades] = useState<boolean>(false);
   const [onlyBorderlineGrades, setOnlyBorderlineGrades] = useState<boolean>(false);
@@ -186,7 +187,9 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
       if (combined.length > 0) {
         const sorted = sortCoursesList(combined);
         setCoursesList(sorted);
-        if (!selectedCourse || !sorted.includes(selectedCourse)) {
+        if (initialCourseName && sorted.includes(initialCourseName)) {
+          setSelectedCourse(initialCourseName);
+        } else if (!selectedCourse || !sorted.includes(selectedCourse)) {
           setSelectedCourse(sorted[0]);
         }
       } else {
@@ -197,6 +200,12 @@ export const GradesOverview: React.FC<GradesOverviewProps> = ({ token }) => {
       setLoadingCourses(false);
     });
   }, [authToken, selectedYear, isAdmin, user]);
+
+  React.useEffect(() => {
+    if (initialCourseName && coursesList.includes(initialCourseName)) {
+      setSelectedCourse(initialCourseName);
+    }
+  }, [initialCourseName, coursesList]);
 
   // MODAL DE DETALLE DE ALUMNO Y EXPANSIONES
   const [selectedStudentModal, setSelectedStudentModal] = useState<StudentData | null>(null);
