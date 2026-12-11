@@ -21,192 +21,30 @@ import {
   Eye,
   X,
   GraduationCap,
-  ShieldAlert
+  ShieldAlert,
+  PieChart as PieChartIcon
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { roundGrade } from '../utils/gradeCalculations';
 import { FinalActaModal } from './FinalActaModal';
 import { PrintConfigToolbar } from './PrintConfigToolbar';
 import { usePrintConfig, getPaperDimensionsCss, getMarginCss } from '../utils/printSettings';
+import { SchoolOverviewCharts } from './SchoolOverviewCharts';
+import {
+  StudentSituation,
+  CourseOverviewRow,
+  SchoolStudentRow,
+  SchoolOverviewPayload
+} from '../types/schoolOverview';
 
-export type StudentSituation = 'PROMOVIDO' | 'REPROBADO' | 'RETIRADO' | 'SIN_EVALUACION';
-
-interface SchoolTotals {
-  year: number;
-  period: string;
-  matriculaInicial: number;
-  matriculaVigente: number;
-  hombres: number;
-  mujeres: number;
-  retirados: number;
-  retiradosPct: number;
-  retiradosM: number;
-  retiradosF: number;
-  promovidos: number;
-  promovidosPctVigentes: number;
-  promovidosPctMatricula: number;
-  promovidosM: number;
-  promovidosF: number;
-  promovidosArt11: number;
-  promovidosParvularia: number;
-  egresados4Medio: number;
-  reprobados: number;
-  reprobadosPctVigentes: number;
-  reprobadosM: number;
-  reprobadosF: number;
-  repRendimiento: number;
-  repInasistencia: number;
-  repAmbas: number;
-  sinEvaluacion: number;
-  enRiesgo: number;
-  promedioGeneralLiceo: number;
-  rawPromedioGeneralLiceo: number | null;
-  asistenciaPromedio: number | null;
-  conAsistenciaCount: number;
-  bajaAsistenciaCount: number;
-  azulesTotal: number;
-  rojasTotal: number;
-  calificacionesTotal: number;
-  aprobacionNotasPct: number;
-  totalCursos: number;
-  cursosSinNotasCount: number;
-  pieCount: number;
-  anotacionesPositivas: number;
-  anotacionesNegativas: number;
-  atrasosTotal: number;
-  atrasosInjustificados: number;
-  entrevistasTotal: number;
-  llamadasTotal: number;
-  casosBordeCount: number;
-}
-
-interface CicloSummary {
-  ciclo: string;
-  cursosCount: number;
-  matInicial: number;
-  retirados: number;
-  vigentes: number;
-  promovidos: number;
-  reprobados: number;
-  sinEvaluacion: number;
-  enRiesgo: number;
-  tasaPromocion: number;
-  promedioCiclo: number;
-}
-
-interface CourseOverviewRow {
-  courseName: string;
-  ciclo: string;
-  homeroomTeacher: string;
-  isParvularia: boolean;
-  is4Medio: boolean;
-  matInicial: number;
-  retirados: number;
-  vigentes: number;
-  promovidos: number;
-  promovidosArt11: number;
-  egresados4Medio: number;
-  reprobados: number;
-  repRendimiento: number;
-  repInasistencia: number;
-  sinEvaluacion: number;
-  enRiesgo: number;
-  tasaPromocion: number;
-  promedioCurso: number;
-  rawPromedioCurso: number | null;
-  azulesCount: number;
-  rojasCount: number;
-  aprobacionParcialPct: number;
-  asistenciaPromedio: number | null;
-  bajaAsistenciaCount: number;
-  asignaturasCount: number;
-  asignaturasSinNotasCount: number;
-  sinNotasSubjects: string[];
-  personalityReportsDone: number;
-  pieCount: number;
-  anotacionesPositivas: number;
-  anotacionesNegativas: number;
-  atrasosTotal: number;
-  atrasosInjustificados: number;
-  entrevistasTotal: number;
-}
-
-interface SchoolStudentRow {
-  id: string;
-  run: string;
-  fullName: string;
-  gender: string;
-  listNumber: number | null;
-  courseName: string;
-  ciclo: string;
-  situation: StudentSituation;
-  situationDetail: string;
-  isRetired: boolean;
-  isParvularia: boolean;
-  isGraduating4Medio: boolean;
-  isArt11: boolean;
-  reprobadoReason: string;
-  enRiesgo: boolean;
-  withdrawalDate: string | null;
-  withdrawalReason: string | null;
-  promedioGeneral: number | null;
-  rawPromedioGeneral: number | null;
-  promedioSem1: number | null;
-  promedioSem2: number | null;
-  failedSubjectsCount: number;
-  failedSubjects: { name: string; average: number }[];
-  azules: number;
-  rojas: number;
-  totalGrades: number;
-  attendancePct: number | null;
-  attendanceAlert: boolean;
-  pieFlag: boolean;
-  pieDiagnosis: string;
-  hasPersonalityReport: boolean;
-  obsPositives: number;
-  obsNegatives: number;
-  latePasses: number;
-  unjustifiedLates: number;
-  interviewsCount: number;
-  callsCount: number;
-  borderlineAlert: boolean;
-}
-
-interface SubjectAlertRow {
-  subjectName: string;
-  isConceptual: boolean;
-  coursesCount: number;
-  coursesWithGrades: number;
-  coursesWithoutGrades: string[];
-  studentsEvaluated: number;
-  studentsFailed: number;
-  failRatePct: number;
-  avgGrade: number | null;
-}
-
-interface SchoolOverviewPayload {
-  institutional: {
-    schoolName: string;
-    rbd: string;
-    commune: string;
-    region: string;
-    directorName: string;
-    utpName: string;
-    inspectorGeneralName: string;
-  };
-  schoolTotals: SchoolTotals;
-  ciclosSummary: CicloSummary[];
-  courses: CourseOverviewRow[];
-  students: SchoolStudentRow[];
-  subjectAlerts: SubjectAlertRow[];
-}
+export type { StudentSituation };
 
 interface SchoolOverviewModuleProps {
   token: string;
   onSelectCourseForDetail?: (courseName: string) => void;
 }
 
-type InternalTab = 'courses' | 'students' | 'subjects' | 'analytics';
+type InternalTab = 'courses' | 'students' | 'subjects' | 'analytics' | 'charts';
 type StudentFilterType =
   | 'ALL'
   | 'PROMOVIDO'
@@ -630,6 +468,27 @@ export const SchoolOverviewModule: React.FC<SchoolOverviewModuleProps> = ({
 
             <button
               type="button"
+              onClick={() => setActiveSubTab(prev => (prev === 'charts' ? 'courses' : 'charts'))}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                background: activeSubTab === 'charts' ? '#fef3c7' : '#38bdf8',
+                color: activeSubTab === 'charts' ? '#92400e' : '#0f172a',
+                border: 'none',
+                borderRadius: '8px',
+                padding: '0.48rem 0.95rem',
+                fontWeight: 900,
+                fontSize: '0.8rem',
+                cursor: 'pointer'
+              }}
+              title="Alternar vista gráfica interactiva con detalle de cada gráfico"
+            >
+              <PieChartIcon size={15} /> {activeSubTab === 'charts' ? 'Ver Tablas' : 'Ver en Gráficos'}
+            </button>
+
+            <button
+              type="button"
               onClick={handleExportCoursesCsv}
               style={{
                 display: 'inline-flex',
@@ -925,7 +784,8 @@ export const SchoolOverviewModule: React.FC<SchoolOverviewModuleProps> = ({
           { id: 'courses' as InternalTab, label: `Resumen por Ciclos y Cursos (${filteredCourses.length})`, icon: Building2 },
           { id: 'students' as InternalTab, label: `Nómina Nominal: Promovidos / Reprobados / Retirados (${filteredStudents.length})`, icon: Users },
           { id: 'subjects' as InternalTab, label: `Asignaturas Críticas y Cobertura (${data?.subjectAlerts.length || 0})`, icon: BookOpen },
-          { id: 'analytics' as InternalTab, label: 'Ranking Comparativo, Retiros y Convivencia', icon: TrendingUp }
+          { id: 'analytics' as InternalTab, label: 'Ranking Comparativo, Retiros y Convivencia', icon: TrendingUp },
+          { id: 'charts' as InternalTab, label: '📊 Gráficos Interactivos y Detalle', icon: PieChartIcon }
         ].map(tab => {
           const Icon = tab.icon;
           const active = activeSubTab === tab.id;
@@ -1603,6 +1463,19 @@ export const SchoolOverviewModule: React.FC<SchoolOverviewModuleProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* 8. CONTENIDO TAB 5: VISTA GRÁFICA INTERACTIVA CON DETALLE */}
+      {activeSubTab === 'charts' && data && (
+        <SchoolOverviewCharts
+          data={data}
+          filteredCourses={filteredCourses}
+          filteredStudents={filteredStudentsBase}
+          onInspectStudent={setDetailStudent}
+          onSelectCourseForDetail={onSelectCourseForDetail}
+          selectedYear={selectedYear}
+          selectedPeriod={selectedPeriod}
+        />
       )}
 
       {/* MODAL DETALLE INDIVIDUAL DEL ESTUDIANTE */}
