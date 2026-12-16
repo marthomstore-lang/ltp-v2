@@ -23,6 +23,15 @@ import schedulesRouter from './schedules';
 import tpInternshipsRouter from './tpInternships';
 import pedagogicalTripsRouter from './pedagogicalTrips';
 import { buildSchoolOverviewPayload } from '../utils/schoolOverviewBuilder';
+import {
+  extractLevelIdFromColumnId,
+  resolveMatchingLevelIdsForCourse,
+  doesGradeBelongToCourse,
+  dedupeGradesByColumn,
+  prioritizeActiveEnrollments,
+  doCourseNamesMatch,
+  normalizeRunKey
+} from '../utils/enrollmentGradeFilter';
 
 const router = Router();
 
@@ -4765,8 +4774,14 @@ router.get('/reports/acta-final', async (req: Request, res: Response) => {
       usersRunMap[normalizeStrBackend(u.name)] = formatRunBackend(u.run);
     }
 
-    // Catálogo oficial de asignaturas
+    // Catálogo oficial de asignaturas y niveles
     const catalogRes = await query('SELECT id, name, mineduc_code, official_name FROM subjects');
+    const actaLevelsRes = await query('SELECT id, name FROM levels').catch(() => ({ rows: [] }));
+    const actaTargetLevelIds = resolveMatchingLevelIdsForCourse(
+      courseName,
+      actaLevelsRes.rows || [],
+      normalizeSubjectOrCourseKey
+    );
 
     // Orden curricular oficial desde course_subject_orders (asegurando ignorar filas vacías {})
     const csoRes = await query("SELECT config_value FROM system_settings WHERE (id = 'SET-COURSE-SUBJ-ORDER' OR config_key = 'course_subject_orders') AND config_value != '{}' AND length(config_value) > 2 ORDER BY length(config_value) DESC LIMIT 1");
@@ -4794,14 +4809,21 @@ router.get('/reports/acta-final', async (req: Request, res: Response) => {
               COALESCE(gc.period, g.period, '') AS effective_period,
               COALESCE(gc.title, g.evaluation_name, '') AS col_title,
               COALESCE(gc.weighting, 0) AS col_weighting,
+              COALESCE(CAST(gc.level_id AS TEXT), CAST(g.level_id AS TEXT), '') AS effective_level_id,
+              COALESCE(l.name, g.course_name, '') AS col_level_name,
+              g.course_name,
               g.grade_column_id
        FROM grades g
        LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
        LEFT JOIN subjects sb ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(sb.id AS TEXT)
+       LEFT JOIN levels l ON CAST(COALESCE(gc.level_id, g.level_id) AS TEXT) = CAST(l.id AS TEXT)
        WHERE (g.student_id = ANY($1) OR g.course_name = $2 OR g.course_name LIKE $3)
          AND (g.academic_year = $4 OR gc.academic_year = $4 OR g.academic_year IS NULL)
          AND COALESCE(g.grade_value, g.score) > 0`,
       [studentIdsForActa, courseName, `%${courseName}%`, academicYear]
+    );
+    (gradesRes as any).rows = (gradesRes.rows || []).filter((gr: any) =>
+      doesGradeBelongToCourse(gr, courseName, actaTargetLevelIds, normalizeSubjectOrCourseKey)
     );
 
     const rawGradeSubs = Array.from(new Set(
@@ -4932,10 +4954,13 @@ router.get('/reports/acta-final', async (req: Request, res: Response) => {
       }
 
       const cleanStDigits = String(st.run || '').replace(/\./g, '').split('-')[0].replace(/[^0-9]/g, '');
-      const stGradesList = [
-        ...(rawGradesByStudent[String(st.id)] || []),
-        ...(cleanStDigits ? (rawGradesByStudent[`STU-${cleanStDigits}`] || []) : [])
-      ];
+      const stGradesList = dedupeGradesByColumn(
+        [
+          ...(rawGradesByStudent[String(st.id)] || []),
+          ...(cleanStDigits ? (rawGradesByStudent[`STU-${cleanStDigits}`] || []) : [])
+        ],
+        String(st.id)
+      );
       const subjectGrades: Record<string, string> = {};
       const numericAverages: number[] = [];
 
@@ -5516,7 +5541,18 @@ router.get('/grades/overview', authMiddleware, async (req: Request, res: Respons
         JOIN grades g ON s.id = g.student_id
         LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
         LEFT JOIN subjects subj ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(subj.id AS TEXT)
+        LEFT JOIN levels lvl ON COALESCE(
+          NULLIF(CAST(gc.level_id AS TEXT), ''),
+          NULLIF(CAST(g.level_id AS TEXT), ''),
+          NULLIF(SUBSTRING(g.grade_column_id FROM '^COL-([0-9]+)-'), '')
+        ) = CAST(lvl.id AS TEXT)
         WHERE COALESCE(g.grade_value, g.score) > 0
+          AND (s.is_retired = 0 OR s.is_retired IS NULL)
+          AND (
+            lvl.name IS NULL
+            OR LOWER(TRIM(COALESCE(s.desc_grado, ''))) = ''
+            OR TRANSLATE(LOWER(TRIM(s.desc_grado)), 'áéíóúüñ', 'aeiouun') = TRANSLATE(LOWER(TRIM(lvl.name)), 'áéíóúüñ', 'aeiouun')
+          )
           AND LOWER(COALESCE(subj.name, g.subject_name, '')) NOT LIKE '%religion%'
           AND LOWER(COALESCE(subj.name, g.subject_name, '')) NOT LIKE '%orientaci%'
           AND LOWER(COALESCE(gc.title, '')) NOT IN ('promedio', 'promedio final', 'prom', 'prom.', 'promedio semestral', 'promedio anual')
@@ -5693,10 +5729,13 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
                 COALESCE(gc.period, g.period, '1er Semestre') as effective_period,
                 COALESCE(gc.position, 1) as col_position,
                 COALESCE(gc.weighting, 0) as col_weighting,
+                COALESCE(CAST(gc.level_id AS TEXT), CAST(g.level_id AS TEXT), '') as effective_level_id,
+                COALESCE(l.name, g.course_name, '') as col_level_name,
                 COALESCE(s.name, g.subject_name, '') as subject_name
          FROM grades g
          LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
          LEFT JOIN subjects s ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(s.id AS TEXT)
+         LEFT JOIN levels l ON CAST(COALESCE(gc.level_id, g.level_id) AS TEXT) = CAST(l.id AS TEXT)
          WHERE (g.academic_year = $1 OR gc.academic_year = $1 OR g.academic_year IS NULL)
          ORDER BY gc.position ASC, g.id ASC`,
         [selectedYear]
@@ -5751,14 +5790,39 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
       }
     } catch (_) {}
 
+    const targetCourseLevelIds = !isAllCourses
+      ? resolveMatchingLevelIdsForCourse(course, lvlRes.rows || [], normalizeSubjectOrCourseKey)
+      : new Set<string>();
+
     // 3. Notas reales registradas para los alumnos correspondientes
     let gradesRows: any[] = [];
     if (dbStudents.length > 0) {
       if (isAllCourses) {
-        gradesRows = gradesRes.rows;
+        const studentCourseById = new Map<string, string>();
+        for (const st of dbStudents) {
+          const stCourse = getNormalizedStudentCourse(st);
+          if (stCourse && stCourse !== 'Sin Curso') {
+            studentCourseById.set(String(st.id), stCourse);
+          }
+        }
+        const levelIdsCache = new Map<string, Set<string>>();
+        gradesRows = (gradesRes.rows || []).filter((g: any) => {
+          const stCourse = studentCourseById.get(String(g.student_id));
+          if (!stCourse) return true;
+          let lvIds = levelIdsCache.get(stCourse);
+          if (!lvIds) {
+            lvIds = resolveMatchingLevelIdsForCourse(stCourse, lvlRes.rows || [], normalizeSubjectOrCourseKey);
+            levelIdsCache.set(stCourse, lvIds);
+          }
+          return doesGradeBelongToCourse(g, stCourse, lvIds, normalizeSubjectOrCourseKey);
+        });
       } else {
         const studentIdSet = new Set(dbStudents.map(s => s.id));
-        gradesRows = gradesRes.rows.filter((g: any) => studentIdSet.has(g.student_id));
+        gradesRows = (gradesRes.rows || []).filter(
+          (g: any) =>
+            studentIdSet.has(g.student_id) &&
+            doesGradeBelongToCourse(g, course, targetCourseLevelIds, normalizeSubjectOrCourseKey)
+        );
       }
 
       // Filtrar por período si no es 'Anual' (consistente con getGradeSem para columnas legacy 'Anual')
@@ -6374,6 +6438,7 @@ router.get('/reports/school-overview', authMiddleware, async (req: Request, res:
       passesRes,
       interviewsRes,
       callsRes,
+      levelsRes,
       instHelper,
       pieAccess
     ] = await Promise.all([
@@ -6388,17 +6453,20 @@ router.get('/reports/school-overview', authMiddleware, async (req: Request, res:
       query(`SELECT id, name, teacher, COALESCE(academic_year, 2026) as academic_year FROM courses WHERE COALESCE(academic_year, 2026) = $1`, [selectedYear]).catch(() => ({ rows: [] })),
       query(`SELECT * FROM subjects ORDER BY id ASC`).catch(() => ({ rows: [] })),
       query(
-        `SELECT g.id, g.student_id, g.grade_column_id,
+        `SELECT g.id, g.student_id, g.grade_column_id, g.course_name, g.level_id,
                 COALESCE(g.grade_value, g.score) as effective_grade_value,
                 COALESCE(CAST(gc.subject_id AS TEXT), CAST(g.subject_id AS TEXT), '1') as subject_id,
                 COALESCE(gc.title, g.evaluation_name, 'Nota') as col_title,
                 COALESCE(gc.period, g.period, '1er Semestre') as effective_period,
                 COALESCE(gc.position, 1) as col_position,
                 COALESCE(gc.weighting, 0) as col_weighting,
+                COALESCE(CAST(gc.level_id AS TEXT), CAST(g.level_id AS TEXT), '') as effective_level_id,
+                COALESCE(l.name, g.course_name, '') as col_level_name,
                 COALESCE(s.name, g.subject_name, '') as subject_name
          FROM grades g
          LEFT JOIN grade_columns gc ON g.grade_column_id = gc.id
          LEFT JOIN subjects s ON CAST(COALESCE(gc.subject_id, g.subject_id) AS TEXT) = CAST(s.id AS TEXT)
+         LEFT JOIN levels l ON CAST(COALESCE(gc.level_id, g.level_id) AS TEXT) = CAST(l.id AS TEXT)
          WHERE (g.academic_year = $1 OR gc.academic_year = $1 OR g.academic_year IS NULL)
            AND COALESCE(g.grade_value, g.score) > 0
          ORDER BY gc.position ASC, g.id ASC`,
@@ -6413,6 +6481,7 @@ router.get('/reports/school-overview', authMiddleware, async (req: Request, res:
       query('SELECT student_id, student_run, status, academic_year FROM student_passes').catch(() => ({ rows: [] })),
       query('SELECT student_id, interviewee_run FROM interviews').catch(() => ({ rows: [] })),
       query('SELECT student_id, student_run, academic_year FROM guardian_calls').catch(() => ({ rows: [] })),
+      query('SELECT id, name FROM levels ORDER BY id ASC').catch(() => ({ rows: [] })),
       getInstitutionalSettingsHelper().catch(() => ({})),
       getPieCourseAccessForUser(req.user).catch(() => ({ isPieRestricted: false, allowedCourses: [], professionalName: '' }))
     ]);
@@ -6470,6 +6539,7 @@ router.get('/reports/school-overview', authMiddleware, async (req: Request, res:
       students: studentsList,
       courses: coursesList,
       subjects: subjectsRes.rows || [],
+      levels: levelsRes.rows || [],
       grades: gradesRes.rows || [],
       assignments: assignmentsRes.rows || [],
       courseOrdersMap,
@@ -7758,6 +7828,14 @@ router.get('/apoderado/pupilos', authMiddleware, async (req: Request, res: Respo
       }
     }
 
+    // Priorizar siempre la matrícula activa (is_retired = 0) cuando un alumno tenga también registros retirados en el mismo año
+    matchedStudents = prioritizeActiveEnrollments(
+      matchedStudents,
+      isStudentRetiredHelper,
+      (st: any) => st.anno || st.academic_year || st.entry_year || String(req.query.year || 2026),
+      getNormalizedStudentCourse
+    ).activeStudents;
+
     let allGrades = gradesRes.rows || [];
     let allCols = gradeColsRes.rows || [];
     let allSubjects = [...(subjectsRes.rows || [])];
@@ -7862,6 +7940,21 @@ router.get('/apoderado/pupilos', authMiddleware, async (req: Request, res: Respo
         const matchedGradesForSub = studentGrades.filter((g: any) => {
           if (colIds.has(String(g.grade_column_id))) return true;
           const colObj = colsById.get(String(g.grade_column_id));
+          if (colObj) {
+            const colCourseRaw = colObj.level_name || colObj.level_id;
+            if (colCourseRaw && !matchesCourse(colCourseRaw)) return false;
+          } else {
+            const colPrefixLvl = extractLevelIdFromColumnId(g.grade_column_id);
+            const gCourseRaw = g.course_name || g.level_name || '';
+            if (gCourseRaw && !matchesCourse(gCourseRaw)) return false;
+            if (colPrefixLvl) {
+              const belongsToMatchedCourse = allCols.some(
+                (c: any) => String(c.level_id || '') === colPrefixLvl && matchesCourse(c.level_name || c.level_id)
+              );
+              const belongsToAnyKnownCourse = allCols.some((c: any) => String(c.level_id || '') === colPrefixLvl);
+              if (belongsToAnyKnownCourse && !belongsToMatchedCourse) return false;
+            }
+          }
           const effSubId = colObj?.subject_id || g.subject_id;
           const effSubName = colObj?.subject_name || g.subject_name;
           return matchesSub(effSubId, effSubName);

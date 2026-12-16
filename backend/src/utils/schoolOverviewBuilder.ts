@@ -12,6 +12,13 @@ import {
   isConceptualSubjectBackend,
   isFinalManualColumnBackend
 } from './gradeCalculations';
+import {
+  resolveMatchingLevelIdsForCourse,
+  doesGradeBelongToCourse,
+  dedupeGradesByColumn,
+  doCourseNamesMatch,
+  normalizeRunKey
+} from './enrollmentGradeFilter';
 
 export type SituationType = 'PROMOVIDO' | 'REPROBADO' | 'RETIRADO' | 'SIN_EVALUACION';
 
@@ -36,6 +43,7 @@ export interface SchoolOverviewInputs {
   students: any[];
   courses: any[];
   subjects: any[];
+  levels?: any[];
   grades: any[];
   assignments: any[];
   courseOrdersMap: Record<string, any[]>;
@@ -155,6 +163,7 @@ export const buildSchoolOverviewPayload = (inputs: SchoolOverviewInputs) => {
     students,
     courses,
     subjects,
+    levels = [],
     grades,
     assignments,
     courseOrdersMap,
@@ -244,7 +253,18 @@ export const buildSchoolOverviewPayload = (inputs: SchoolOverviewInputs) => {
     if (sRun) callsMap.set(`RUN:${sRun}`, (callsMap.get(`RUN:${sRun}`) || 0) + 1);
   }
 
-  // 3. Agrupar estudiantes por curso normalizado y detectar profesor jefe
+  // 3. Agrupar estudiantes por curso normalizado y mapear matrículas activas por RUN (traslados internos)
+  const activeCourseByRun = new Map<string, string>();
+  for (const st of students) {
+    const isRetSt = isRetired(st) || String(st.estado_matricula || '').trim().toUpperCase() === 'RETIRADO';
+    if (isRetSt) continue;
+    const rKey = normalizeRunKey(st.run);
+    const cName = getNormalizedCourse(st);
+    if (rKey && cName && cName !== 'Sin Curso' && !activeCourseByRun.has(rKey)) {
+      activeCourseByRun.set(rKey, cName);
+    }
+  }
+
   const studentsByCourse = new Map<string, any[]>();
   for (const st of students) {
     const cName = getNormalizedCourse(st);
@@ -374,11 +394,7 @@ export const buildSchoolOverviewPayload = (inputs: SchoolOverviewInputs) => {
     const is4Medio = is4MedioCourseName(courseName);
 
     // Profesor Jefe
-    const matchedCourseObj = courses.find((c: any) => {
-      const cNorm = normalizeKey(c.name);
-      const reqNorm = normalizeKey(courseName);
-      return cNorm === reqNorm || cNorm.includes(reqNorm) || reqNorm.includes(cNorm);
-    });
+    const matchedCourseObj = courses.find((c: any) => doCourseNamesMatch(String(c.name || ''), courseName, normalizeKey));
     const stTeacher = rawStudentsInCourse.find(
       (s: any) => s.profesor_jefe && s.profesor_jefe !== 'Sin Asignar' && s.profesor_jefe !== 'Profesor(a) Jefe'
     );
@@ -387,7 +403,8 @@ export const buildSchoolOverviewPayload = (inputs: SchoolOverviewInputs) => {
       stTeacher?.profesor_jefe ||
       'Sin Asignar';
 
-    // Recopilar notas del curso
+    // Recopilar notas del curso filtradas estrictamente por nivel/curso
+    const targetLevelIds = resolveMatchingLevelIdsForCourse(courseName, levels || [], normalizeKey);
     const courseGrades: any[] = [];
     const courseStudentIds = new Set<string>();
     const studentGradesLookup = new Map<string, any[]>();
@@ -397,18 +414,22 @@ export const buildSchoolOverviewPayload = (inputs: SchoolOverviewInputs) => {
       const digits = cleanDigitsRun(st.run);
       const candidates = Array.from(new Set([stIdStr, digits ? `STU-${digits}` : ''].filter(Boolean)));
       const seenGradeIds = new Set<string>();
-      const stGrades: any[] = [];
+      const rawStGrades: any[] = [];
       for (const ck of candidates) {
         const list = gradesByStudentKey.get(ck) || [];
         for (const gr of list) {
+          if (!doesGradeBelongToCourse(gr, courseName, targetLevelIds, normalizeKey)) continue;
           if (gr.id !== undefined && gr.id !== null) {
             const gKey = String(gr.id);
             if (seenGradeIds.has(gKey)) continue;
             seenGradeIds.add(gKey);
           }
-          stGrades.push(gr);
-          courseGrades.push(gr);
+          rawStGrades.push(gr);
         }
+      }
+      const stGrades = dedupeGradesByColumn(rawStGrades, stIdStr);
+      for (const gr of stGrades) {
+        courseGrades.push(gr);
       }
       courseStudentIds.add(stIdStr);
       studentGradesLookup.set(stIdStr, stGrades);
@@ -416,9 +437,11 @@ export const buildSchoolOverviewPayload = (inputs: SchoolOverviewInputs) => {
 
     // Asignaturas del curso (misma lógica de /api/grades/course-overview)
     const courseAssigns = assignments.filter((a: any) => {
-      const normA = normalizeKey(a.level_name || a.level_id || '');
-      const normC = normalizeKey(courseName);
-      return normA === normC || normA.includes(normC) || normC.includes(normA);
+      const aLvlId = String(a.level_id ?? '').trim();
+      if (aLvlId && targetLevelIds.size > 0 && targetLevelIds.has(aLvlId)) return true;
+      const aLvlName = String(a.level_name ?? '').trim();
+      if (aLvlName) return doCourseNamesMatch(aLvlName, courseName, normalizeKey);
+      return false;
     });
 
     const assignedSubjectNames = new Set<string>();
@@ -686,7 +709,15 @@ export const buildSchoolOverviewPayload = (inputs: SchoolOverviewInputs) => {
         if (gender === 'M') gRetiradosM++;
         else if (gender === 'F') gRetiradosF++;
         situation = 'RETIRADO';
-        situationDetail = withdrawalDate ? `Retirado (${withdrawalDate})` : 'Retirado del establecimiento';
+        const transferCourse = runAlnum ? activeCourseByRun.get(normalizeRunKey(stRun)) : undefined;
+        const hasInternalTransfer = Boolean(transferCourse && transferCourse !== courseName);
+        if (hasInternalTransfer) {
+          situationDetail = withdrawalDate
+            ? `Retirado (${withdrawalDate}) • Cambio interno a ${transferCourse}`
+            : `Retirado • Cambio interno a ${transferCourse}`;
+        } else {
+          situationDetail = withdrawalDate ? `Retirado (${withdrawalDate})` : 'Retirado del establecimiento';
+        }
       } else {
         cVigentes++;
 
