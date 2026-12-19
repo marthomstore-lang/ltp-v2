@@ -176,8 +176,8 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
   // CARGAR CURSOS, ESTUDIANTES, ASIGNATURAS, ASIGNACIONES DOCENTES Y ORDEN DE ASIGNATURAS
   useEffect(() => {
     Promise.all([
-      fetch('/api/courses', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ({ courses: [] })),
-      fetch('/api/students', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ([])),
+      fetch(`/api/courses?year=${academicYear}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ({ courses: [] })),
+      fetch(`/api/students?year=${academicYear}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ([])),
       fetch('/api/subjects', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ([])),
       fetch('/api/assignments', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ([])),
       fetch('/api/config/course-subject-order', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ({ orders: {} }))
@@ -222,7 +222,7 @@ export const GradesSheet: React.FC<GradesSheetProps> = ({
       setAllLevels([]);
       setAllSubjects([]);
     });
-  }, [token]);
+  }, [token, academicYear]);
 
   // 1. CURSOS PERMITIDOS SEGÚN ROL Y ASIGNACIONES
   const allowedLevels = useMemo(() => {

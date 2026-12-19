@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import multer from 'multer';
-import { query, isMysql, checkDbConnection } from '../config/db';
+import { query, pool, isMysql, checkDbConnection } from '../config/db';
 import { authMiddleware, checkRoles, logAudit } from '../middleware/auth';
 import { sendPasswordResetEmail, sendTeacherWelcomeEmail, sendCourseBroadcastEmail, sendPhotocopyReadyEmail, sendUtpReturnedEmail } from '../utils/mailer';
 import {
@@ -428,8 +428,13 @@ ensureTablesExist();
 // -----------------------------------------------------------------------------
 router.get('/stats', authMiddleware, async (req: Request, res: Response) => {
   try {
+    const requestedYear = req.query.year ? parseInt(String(req.query.year), 10) : 2026;
+    const statsYear = !isNaN(requestedYear) && requestedYear >= 2000 && requestedYear <= 2100 ? requestedYear : 2026;
     const [studentsRes, interviewsRes, usersRes, assignmentsRes] = await Promise.all([
-      query("SELECT COUNT(*) as total, SUM(CASE WHEN (is_retired = 0 OR is_retired IS NULL) AND status NOT IN ('Retirado', 'Withdrawn') THEN 1 ELSE 0 END) as vigentes, SUM(CASE WHEN is_retired = 1 OR status IN ('Retirado', 'Withdrawn') THEN 1 ELSE 0 END) as retirados FROM students"),
+      query(
+        "SELECT COUNT(*) as total, SUM(CASE WHEN (is_retired = 0 OR is_retired IS NULL) AND status NOT IN ('Retirado', 'Withdrawn') THEN 1 ELSE 0 END) as vigentes, SUM(CASE WHEN is_retired = 1 OR status IN ('Retirado', 'Withdrawn') THEN 1 ELSE 0 END) as retirados FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1",
+        [statsYear]
+      ),
       query('SELECT COUNT(*) as total FROM interviews'),
       query('SELECT COUNT(*) as total FROM users'),
       query('SELECT COUNT(*) as total FROM teacher_assignments')
@@ -3482,7 +3487,7 @@ router.post('/students/promote-academic-year', authMiddleware, checkRoles(['Admi
   const targetYear = parseInt(toYear || 2027, 10);
 
   try {
-    const currentStudents = await query('SELECT * FROM students WHERE anno = $1 OR entry_year = $1', [sourceYear]);
+    const currentStudents = await query('SELECT * FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1', [sourceYear]);
 
     if (currentStudents.rows.length === 0) {
       return res.status(400).json({ error: `No se encontraron estudiantes registrados en el año lectivo ${sourceYear}.` });
@@ -3513,33 +3518,45 @@ router.post('/students/promote-academic-year', authMiddleware, checkRoles(['Admi
       const nextGrade = nextGradeMap[currentGrade] || currentGrade;
       const isGraduated = nextGrade === 'Egresado';
       const newStatus = isGraduated ? 'Egresado' : 'Active';
-      const newId = `STD-${student.run}-${targetYear}`;
+      const cleanDigitsWithDv = String(student.run || '').replace(/[^0-9kK]/g, '').toUpperCase();
+      const newId = targetYear === 2026 ? `STU-${cleanDigitsWithDv}` : `STU-${cleanDigitsWithDv}-${targetYear}`;
 
       if (isGraduated) {
         await query('UPDATE students SET status = \'Egresado\' WHERE id = $1', [student.id]);
       } else {
-        await query(`
-          INSERT INTO students (
-            id, run, full_name, first_name, paternal_surname, maternal_surname,
-            document_type, birth_date, gender, nationality, address, region, commune,
-            phone, email, health_system, enrollment_number, list_number,
-            desc_grado, letra_curso, anno, entry_year, status
-          ) VALUES (
-            $1, $2, $3, $4, $5, $6,
-            $7, $8, $9, $10, $11, $12, $13,
-            $14, $15, $16, $17, $18,
-            $19, $20, $21, $21, $22
-          ) ON CONFLICT (run) DO UPDATE SET
-            desc_grado = EXCLUDED.desc_grado,
-            letra_curso = EXCLUDED.letra_curso,
-            anno = EXCLUDED.anno,
-            status = EXCLUDED.status;
-        `, [
-          newId, student.run, student.full_name, student.first_name, student.paternal_surname, student.maternal_surname,
-          student.document_type, student.birth_date, student.gender, student.nationality, student.address, student.region, student.commune,
-          student.phone, student.email, student.health_system, student.enrollment_number, student.list_number,
-          nextGrade, student.letra_curso || 'A', targetYear, newStatus
-        ]);
+        const existingTarget = await query(
+          `SELECT id FROM students
+           WHERE id = $1
+              OR (UPPER(REGEXP_REPLACE(COALESCE(run, ''), '[^0-9kK]', '', 'g')) = $2
+                  AND COALESCE(anno, academic_year, entry_year, 2026) = $3)
+           LIMIT 1`,
+          [newId, cleanDigitsWithDv, targetYear]
+        );
+        if (existingTarget.rows.length > 0) {
+          await query(
+            `UPDATE students SET desc_grado = $1, letra_curso = $2, anno = $3, academic_year = $3, status = $4, updated_at = NOW() WHERE id = $5`,
+            [nextGrade, student.letra_curso || 'A', targetYear, newStatus, existingTarget.rows[0].id]
+          );
+        } else {
+          await query(`
+            INSERT INTO students (
+              id, run, full_name, first_name, paternal_surname, maternal_surname,
+              document_type, birth_date, gender, nationality, address, region, commune,
+              phone, email, health_system, enrollment_number, list_number,
+              desc_grado, letra_curso, anno, academic_year, entry_year, status
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6,
+              $7, $8, $9, $10, $11, $12, $13,
+              $14, $15, $16, NULL, 0,
+              $17, $18, $19, $19, $20, $21
+            )
+          `, [
+            newId, student.run, student.full_name, student.first_name, student.paternal_surname, student.maternal_surname,
+            student.document_type, student.birth_date, student.gender, student.nationality, student.address, student.region, student.commune,
+            student.phone, student.email, student.health_system,
+            nextGrade, student.letra_curso || 'A', targetYear, student.entry_year || sourceYear, newStatus
+          ]);
+        }
         promotedCount++;
       }
     }
@@ -3584,48 +3601,65 @@ router.post('/students/import-batch', authMiddleware, checkRoles(['Admin', 'Admi
         ? (item.letra_curso ? `${item.desc_grado} ${item.letra_curso}` : item.desc_grado)
         : (item.course || '1° Medio A');
 
-      const id = `STU-${runFull.replace(/[^0-9kK]/g, '')}`;
+      const targetYear = parseInt(item.anno || item.academic_year || 2026, 10) || 2026;
+      const cleanDigits = runFull.replace(/[^0-9kK]/g, '').toUpperCase();
+      const id = targetYear === 2026 ? `STU-${cleanDigits}` : `STU-${cleanDigits}-${targetYear}`;
 
-      const sql = `
-        INSERT INTO students (
-          id, run, num_srn, dv_run, full_name, first_name, paternal_surname, maternal_surname,
-          anno, rbd, cod_tipo_ensenanza, cod_grado, desc_grado, letra_curso,
-          direccion, cod_comuna_residencia, email, phone, mobile_phone,
-          birth_date, cod_etnia, fecha_incorporacion_curso, withdrawal_date,
-          porcentaje_asistencia, promedio_final, status
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8,
-          $9, $10, $11, $12, $13, $14,
-          $15, $16, $17, $18, $19,
-          $20, $21, $22, $23,
-          $24, $25, 'Active'
-        )
-        ON CONFLICT (run) DO UPDATE SET
-          full_name = EXCLUDED.full_name,
-          first_name = EXCLUDED.first_name,
-          paternal_surname = EXCLUDED.paternal_surname,
-          maternal_surname = EXCLUDED.maternal_surname,
-          direccion = EXCLUDED.direccion,
-          email = EXCLUDED.email,
-          mobile_phone = EXCLUDED.mobile_phone,
-          porcentaje_asistencia = EXCLUDED.porcentaje_asistencia,
-          promedio_final = EXCLUDED.promedio_final;
-      `;
+      const existingBatch = await query(
+        `SELECT id FROM students
+         WHERE id = $1
+            OR (UPPER(REGEXP_REPLACE(COALESCE(run, ''), '[^0-9kK]', '', 'g')) = $2
+                AND COALESCE(anno, academic_year, entry_year, 2026) = $3)
+         LIMIT 1`,
+        [id, cleanDigits, targetYear]
+      );
 
-      await query(sql, [
-        id, runFull, numSrn, dvRun, fullName, firstName, patSurname, matSurname,
-        parseInt(item.anno || 2026, 10), parseInt(item.rbd || 0, 10),
-        parseInt(item.cod_tipo_ensenanza || 0, 10), parseInt(item.cod_grado || 0, 10),
-        courseName, item.letra_curso || 'A',
-        item.direccion || '', item.cod_comuna_residencia || '', item.email || '',
-        item.telefono || '', item.celular || item.mobile_phone || '',
-        item.fecha_nacimiento || item.birth_date || null,
-        parseInt(item.cod_etnia || 0, 10),
-        item.fecha_incorporacion_curso || null,
-        item.fecha_retiro || null,
-        parseFloat(item.porcentaje_asistencia || 100),
-        parseFloat(item.promedio_final || 0)
-      ]);
+      if (existingBatch.rows.length > 0) {
+        await query(
+          `UPDATE students SET
+             full_name = $1, first_name = $2, paternal_surname = $3, maternal_surname = $4,
+             direccion = $5, email = $6, mobile_phone = $7,
+             porcentaje_asistencia = $8, promedio_final = $9, updated_at = NOW()
+           WHERE id = $10`,
+          [
+            fullName, firstName, patSurname, matSurname,
+            item.direccion || '', item.email || '', item.celular || item.mobile_phone || '',
+            parseFloat(item.porcentaje_asistencia || 100), parseFloat(item.promedio_final || 0),
+            existingBatch.rows[0].id
+          ]
+        );
+      } else {
+        const sql = `
+          INSERT INTO students (
+            id, run, num_srn, dv_run, full_name, first_name, paternal_surname, maternal_surname,
+            anno, academic_year, entry_year, rbd, cod_tipo_ensenanza, cod_grado, desc_grado, letra_curso,
+            direccion, cod_comuna_residencia, email, phone, mobile_phone,
+            birth_date, cod_etnia, fecha_incorporacion_curso, withdrawal_date,
+            porcentaje_asistencia, promedio_final, status
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8,
+            $9, $9, $9, $10, $11, $12, $13, $14,
+            $15, $16, $17, $18, $19,
+            $20, $21, $22, $23,
+            $24, $25, 'Active'
+          )
+        `;
+
+        await query(sql, [
+          id, runFull, numSrn, dvRun, fullName, firstName, patSurname, matSurname,
+          targetYear, parseInt(item.rbd || 0, 10),
+          parseInt(item.cod_tipo_ensenanza || 0, 10), parseInt(item.cod_grado || 0, 10),
+          courseName, item.letra_curso || 'A',
+          item.direccion || '', item.cod_comuna_residencia || '', item.email || '',
+          item.telefono || '', item.celular || item.mobile_phone || '',
+          item.fecha_nacimiento || item.birth_date || null,
+          parseInt(item.cod_etnia || 0, 10),
+          item.fecha_incorporacion_curso || null,
+          item.fecha_retiro || null,
+          parseFloat(item.porcentaje_asistencia || 100),
+          parseFloat(item.promedio_final || 0)
+        ]);
+      }
       importedCount++;
     }
 
@@ -4429,9 +4463,67 @@ router.post('/config/period-locks', authMiddleware, checkRoles(['Admin', 'Direct
 router.post('/academic-year/promote', authMiddleware, checkRoles(['Admin']), async (req: Request, res: Response) => {
   const { fromYear = 2026, toYear = 2027, studentDecisions = [] } = req.body;
   try {
-    // 1. Obtener todos los alumnos del año lectivo actual
-    const studentsRes = await query('SELECT * FROM students WHERE anno = $1 OR entry_year = $1 OR anno IS NULL', [fromYear]);
+    const srcYearNum = Number(fromYear) || 2026;
+    const dstYearNum = Number(toYear) || 2027;
+    // 1. Obtener todos los alumnos pertenecientes estrictamente al año lectivo origen
+    const studentsRes = await query(
+      'SELECT * FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1',
+      [srcYearNum]
+    );
     const students = studentsRes.rows;
+
+    // Helper inmutable: crear/actualizar ficha independiente en año destino sin mutar registro histórico del año origen
+    const upsertTargetYearStudent = async (src: any, nextGradeVal: string, nextStatusVal: string) => {
+      if (dstYearNum === srcYearNum) {
+        await query(
+          'UPDATE students SET desc_grado = $1, anno = $2, academic_year = $2, estado_matricula = $3, enrolled_by_name = $4, enrolled_by_run = $5, enrolled_by_role = $6, updated_at = NOW() WHERE id = $7',
+          [nextGradeVal, dstYearNum, nextStatusVal, req.user?.name || 'Administrador', req.user?.run || null, req.user?.role || 'Admin', src.id]
+        );
+        return;
+      }
+      const cleanDigits = String(src.run || '').replace(/[^0-9kK]/g, '').toUpperCase();
+      const targetId = dstYearNum === 2026 ? `STU-${cleanDigits}` : `STU-${cleanDigits}-${dstYearNum}`;
+      const existingDst = await query(
+        `SELECT id FROM students
+         WHERE id = $1
+            OR (UPPER(REGEXP_REPLACE(COALESCE(run, ''), '[^0-9kK]', '', 'g')) = $2
+                AND COALESCE(anno, academic_year, entry_year, 2026) = $3)
+         LIMIT 1`,
+        [targetId, cleanDigits, dstYearNum]
+      );
+      if (existingDst.rows.length > 0) {
+        await query(
+          'UPDATE students SET desc_grado = $1, anno = $2, academic_year = $2, estado_matricula = $3, enrolled_by_name = $4, enrolled_by_run = $5, enrolled_by_role = $6, updated_at = NOW() WHERE id = $7',
+          [nextGradeVal, dstYearNum, nextStatusVal, req.user?.name || 'Administrador', req.user?.run || null, req.user?.role || 'Admin', existingDst.rows[0].id]
+        );
+      } else {
+        await query(
+          `INSERT INTO students (
+             id, run, full_name, first_name, paternal_surname, maternal_surname,
+             document_type, birth_date, gender, nationality, address, region, commune,
+             phone, mobile_phone, email, health_system, enrollment_number, list_number,
+             desc_grado, letra_curso, anno, academic_year, entry_year, status, estado_matricula,
+             guardian_name, guardian_run, guardian_phone, guardian_email, guardian_relation,
+             enrolled_by_name, enrolled_by_run, enrolled_by_role, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7, $8, $9, $10, $11, $12, $13,
+             $14, $15, $16, $17, NULL, 0,
+             $18, $19, $20, $20, $21, 'Active', $22,
+             $23, $24, $25, $26, $27,
+             $28, $29, $30, NOW(), NOW()
+           )`,
+          [
+            targetId, src.run, src.full_name, src.first_name, src.paternal_surname, src.maternal_surname,
+            src.document_type, src.birth_date, src.gender, src.nationality, src.address, src.region, src.commune,
+            src.phone, src.mobile_phone, src.email, src.health_system,
+            nextGradeVal, src.letra_curso || 'A', dstYearNum, src.entry_year || srcYearNum, nextStatusVal,
+            src.guardian_name, src.guardian_run, src.guardian_phone, src.guardian_email, src.guardian_relation,
+            req.user?.name || 'Administrador', req.user?.run || null, req.user?.role || 'Admin'
+          ]
+        );
+      }
+    };
 
     let promotedCount = 0;
     let repeaterCount = 0;
@@ -4457,10 +4549,7 @@ router.post('/academic-year/promote', authMiddleware, checkRoles(['Admin']), asy
 
       if (chosenStatus === 'REPITENTE') {
         repeaterCount++;
-        await query(
-          'UPDATE students SET anno = $1, estado_matricula = $2, enrolled_by_name = $3, enrolled_by_run = $4, enrolled_by_role = $5, updated_at = NOW() WHERE id = $6',
-          [toYear, 'ACTIVO', req.user?.name || 'Administrador', req.user?.run || null, req.user?.role || 'Admin', s.id]
-        );
+        await upsertTargetYearStudent(s, currentGrade, 'ACTIVO');
         continue;
       }
 
@@ -4528,10 +4617,14 @@ router.post('/academic-year/promote', authMiddleware, checkRoles(['Admin']), asy
         promotedCount++;
       }
 
-      await query(
-        'UPDATE students SET desc_grado = $1, anno = $2, estado_matricula = $3, enrolled_by_name = $4, enrolled_by_run = $5, enrolled_by_role = $6, updated_at = NOW() WHERE id = $7',
-        [nextGrade, toYear, nextState, req.user?.name || 'Administrador', req.user?.run || null, req.user?.role || 'Admin', s.id]
-      );
+      if (nextState === 'EGRESADO') {
+        await query(
+          'UPDATE students SET desc_grado = $1, estado_matricula = $2, status = $3, updated_at = NOW() WHERE id = $4',
+          [nextGrade, nextState, 'Egresado', s.id]
+        );
+      } else {
+        await upsertTargetYearStudent(s, nextGrade, nextState);
+      }
     }
 
     await logAudit(
@@ -4742,9 +4835,10 @@ router.get('/reports/acta-final', async (req: Request, res: Response) => {
               is_retired, withdrawal_date, withdrawal_reason, attendance_percentage, profesor_jefe,
               cod_tipo_ensenanza, cod_grado, letra_curso
        FROM students
-       WHERE desc_grado = $1 OR LOWER(desc_grado) = LOWER($1) OR desc_grado LIKE $2
+       WHERE (desc_grado = $1 OR LOWER(desc_grado) = LOWER($1) OR desc_grado LIKE $2)
+         AND COALESCE(anno, academic_year, entry_year, 2026) = $3
        ORDER BY COALESCE(paternal_surname, ''), COALESCE(maternal_surname, ''), COALESCE(first_name, '')`,
-      [courseName, `%${courseName}%`]
+      [courseName, `%${courseName}%`, academicYear]
     );
     const rawStudents = stuRes.rows;
 
@@ -5717,7 +5811,7 @@ router.get('/grades/course-overview', authMiddleware, async (req: Request, res: 
       lvlRes,
       coursesRes
     ] = await Promise.all([
-      query(`SELECT * FROM students ORDER BY list_number ASC, full_name ASC`),
+      query(`SELECT * FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1 ORDER BY list_number ASC, full_name ASC`, [selectedYear]),
       query(`SELECT * FROM subjects ORDER BY id ASC`),
       query(`SELECT * FROM teacher_assignments WHERE (academic_year = $1 OR academic_year IS NULL)`, [selectedYear]).catch(() => ({ rows: [] })),
       query("SELECT config_value FROM system_settings WHERE (id = 'SET-COURSE-SUBJ-ORDER' OR config_key = 'course_subject_orders') AND config_value != '{}' AND length(config_value) > 2 ORDER BY length(config_value) DESC LIMIT 1").catch(() => ({ rows: [] })),
@@ -7623,9 +7717,34 @@ router.get('/apoderados/lookup', authMiddleware, async (req: Request, res: Respo
 // GET /api/apoderados/list (LISTADO GENERAL DE APODERADOS Y TUTORES REGISTRADOS)
 router.get('/apoderados/list', authMiddleware, async (req: Request, res: Response) => {
   try {
-    const studentsRes = await query('SELECT * FROM students');
+    const rawYear = String(req.query.year || '').trim();
+    const studentsRes = rawYear && rawYear.toUpperCase() !== 'ALL' && !isNaN(Number(rawYear))
+      ? await query('SELECT * FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1', [Number(rawYear)])
+      : await query('SELECT * FROM students');
     const guardiansMap = new Map<string, any>();
     const studentsWithoutGuardian: any[] = [];
+
+    // Cuando no se especifica año ('ALL' excluido), consolidar un registro por alumno priorizando año 2026 y matrícula vigente
+    let scopedStudents = studentsRes.rows || [];
+    if (!rawYear) {
+      const dedupByRun = new Map<string, any>();
+      scopedStudents.forEach((s: any) => {
+        const nr = String(s.run || '').replace(/[^0-9kK]/g, '').toLowerCase() || String(s.id);
+        const sYear = Number(s.anno || s.academic_year || s.entry_year || 2026) || 2026;
+        const sRetired = s.is_retired === 1 || String(s.status || '').toLowerCase() === 'retirado';
+        const prev = dedupByRun.get(nr);
+        if (!prev) {
+          dedupByRun.set(nr, s);
+          return;
+        }
+        const pYear = Number(prev.anno || prev.academic_year || prev.entry_year || 2026) || 2026;
+        const pRetired = prev.is_retired === 1 || String(prev.status || '').toLowerCase() === 'retirado';
+        const sScore = (sYear === 2026 ? 10 : 1) + (sRetired ? 0 : 2);
+        const pScore = (pYear === 2026 ? 10 : 1) + (pRetired ? 0 : 2);
+        if (sScore > pScore) dedupByRun.set(nr, s);
+      });
+      scopedStudents = Array.from(dedupByRun.values());
+    }
 
     const isValidGuardian = (run: any, name: any): boolean => {
       if (!run) return false;
@@ -7645,7 +7764,7 @@ router.get('/apoderados/list', authMiddleware, async (req: Request, res: Respons
       return s;
     };
 
-    studentsRes.rows.forEach((s: any) => {
+    scopedStudents.forEach((s: any) => {
       const studentName = cleanStr(s.full_name || s.name, 'Estudiante');
       const course = s.desc_grado || s.level_name || (s.letra_curso ? `${s.desc_grado || ''} ${s.letra_curso}` : '') || 'Sin curso asignado';
 
@@ -7805,7 +7924,12 @@ router.get('/apoderado/pupilos', authMiddleware, async (req: Request, res: Respo
       }
     } catch (_) {}
 
+    const rawPupiloYear = String(req.query.year || '').trim();
     let allStudents = studentsRes.rows || [];
+    if (rawPupiloYear && rawPupiloYear.toUpperCase() !== 'ALL' && !isNaN(Number(rawPupiloYear))) {
+      const yr = Number(rawPupiloYear);
+      allStudents = allStudents.filter((s: any) => Number(s.anno || s.academic_year || s.entry_year || 2026) === yr);
+    }
     let matchedStudents = allStudents;
     if (cleanUserRun) {
       const matchRunHelper = (candidate: any) => {
@@ -7835,6 +7959,23 @@ router.get('/apoderado/pupilos', authMiddleware, async (req: Request, res: Respo
       (st: any) => st.anno || st.academic_year || st.entry_year || String(req.query.year || 2026),
       getNormalizedStudentCourse
     ).activeStudents;
+
+    // Si no se pidió year=ALL ni un año específico, mostrar una ficha por alumno priorizando año lectivo activo (2026)
+    if (!rawPupiloYear) {
+      const dedupPupilMap = new Map<string, any>();
+      matchedStudents.forEach((s: any) => {
+        const nr = String(s.run || '').replace(/[^0-9kK]/g, '').toLowerCase() || String(s.id);
+        const sYear = Number(s.anno || s.academic_year || s.entry_year || 2026) || 2026;
+        const prev = dedupPupilMap.get(nr);
+        if (!prev) {
+          dedupPupilMap.set(nr, s);
+        } else {
+          const pYear = Number(prev.anno || prev.academic_year || prev.entry_year || 2026) || 2026;
+          if (sYear === 2026 && pYear !== 2026) dedupPupilMap.set(nr, s);
+        }
+      });
+      matchedStudents = Array.from(dedupPupilMap.values());
+    }
 
     let allGrades = gradesRes.rows || [];
     let allCols = gradeColsRes.rows || [];
@@ -8309,204 +8450,300 @@ router.post('/students', authMiddleware, checkMatrixPermission('enrollment'), as
 
     const targetYear = Number(std.anno || std.academic_year || std.entry_year || 2026) || 2026;
     const cleanDigits = cleanRun.replace(/[^0-9kK]/g, '') || String(Date.now());
-    const studentId = std.id
-      ? String(std.id).trim()
-      : (targetYear === 2026 ? `STU-${cleanDigits}` : `STU-${cleanDigits}-${targetYear}`);
+    const canonicalTargetId = targetYear === 2026 ? `STU-${cleanDigits}` : `STU-${cleanDigits}-${targetYear}`;
+    const incomingId = std.id ? String(std.id).trim() : '';
 
     const fullName = std.full_name || `${std.paternal_surname || ''} ${std.maternal_surname || ''} ${std.first_name || ''}`.trim() || std.Nombres || 'Estudiante';
     const isRetired = std.is_retired ? 1 : (std.status === 'Retirado' ? 1 : 0);
     const status = isRetired ? 'Retirado' : (std.status || 'Active');
 
-    // Verificar si ya existe en el MISMO año lectivo (no sobreescribir registros de años anteriores)
-    const checkRes = std.id
-      ? await query('SELECT id FROM students WHERE id = $1 LIMIT 1', [studentId])
-      : await query(
-          'SELECT id FROM students WHERE id = $1 OR (run = $2 AND COALESCE(anno, academic_year, entry_year, 2026) = $3) LIMIT 1',
-          [studentId, cleanRun, targetYear]
-        );
-
-    const booleanFields = [
-      'has_religion', 'father_living', 'mother_living', 'guardian_is_financial', 'guardian_is_health_load',
-      'has_allergies', 'has_chronic_disease', 'has_psychological_care', 'has_neurological_care',
-      'pie_program', 'differential_group', 'is_repeater', 'uses_mineduc_texts', 'is_priority',
-      'is_preferential', 'is_vulnerable', 'is_high_vulnerability', 'scholarship_indigenous',
-      'scholarship_president', 'scholarship_retention', 'scholarship_junaeb',
-      'has_complementary_insurance', 'authorize_image_use'
-    ];
-
-    const stringFields = [
-      'run', 'full_name', 'first_name', 'paternal_surname', 'maternal_surname', 'document_type',
-      'birth_date', 'gender', 'nationality', 'marital_status', 'religion', 'ethnicity',
-      'indigenous_origin', 'address', 'region', 'commune', 'postal_code', 'previous_school',
-      'phone', 'mobile_phone', 'phone_type', 'email', 'email_type', 'health_system',
-      'emergency_contact_name', 'emergency_contact_phone', 'enrollment_number', 'enrollment_date',
-      'incorporation_date', 'withdrawal_date', 'withdrawal_reason', 'profesor_jefe',
-      'profesor_asignatura', 'profesor_pie', 'desc_grado', 'letra_curso', 'guardian_name',
-      'guardian_run', 'guardian_phone', 'guardian_email', 'guardian_relation', 'guardian_occupation',
-      'guardian_education', 'guardian_address', 'guardian_sec_name', 'guardian_sec_run',
-      'guardian_sec_phone', 'guardian_sec_email', 'guardian_sec_relation', 'father_name',
-      'father_run', 'father_phone', 'father_email', 'father_occupation', 'father_education',
-      'mother_name', 'mother_run', 'mother_phone', 'mother_email', 'mother_occupation',
-      'mother_education', 'lives_with', 'lives_with_other', 'family_type', 'allergies_detail',
-      'chronic_disease_detail', 'health_observations', 'psychological_care_detail',
-      'neurological_care_detail', 'pie_diagnosis', 'scholarship_other', 'observaciones',
-      'enrolled_by_name', 'enrolled_by_run', 'enrolled_by_role',
-      'complementary_insurance_name', 'complementary_insurance_coverage',
-      'image_auth_scope'
-    ];
-
-    const numberFields = [
-      'edad', 'entry_year', 'academic_year', 'anno', 'list_number', 'family_members',
-      'total_siblings', 'school_siblings', 'school_age_siblings', 'liceo_siblings',
-      'sibling_position', 'porcentaje_asistencia', 'promedio_final',
-      'cod_tipo_ensenanza', 'cod_grado'
-    ];
-
-    const effectiveId = checkRes.rows.length > 0 ? checkRes.rows[0].id : studentId;
-
-    const studentData: Record<string, any> = {
-      id: effectiveId,
-      run: cleanRun,
-      full_name: fullName,
-      status,
-      is_retired: isRetired,
-      anno: targetYear,
-      academic_year: targetYear
-    };
-
-    stringFields.forEach(f => {
-      if (std[f] !== undefined) {
-        studentData[f] = std[f] === '' ? null : String(std[f]).trim();
-      }
-    });
-
-    // Asegurar desc_grado, letra_curso y códigos MINEDUC si viene level_name/desc_grado
-    const rawCourseInput = String(std.desc_grado || std.level_name || std.course || '').trim();
-    if (rawCourseInput) {
-      studentData.desc_grado = rawCourseInput;
-      const parts = rawCourseInput.split(' ');
-      const lastWord = (parts[parts.length - 1] || '').toUpperCase();
-      if (['A', 'B', 'C', 'D'].includes(lastWord)) {
-        studentData.letra_curso = lastWord;
-      } else if (!studentData.letra_curso) {
-        studentData.letra_curso = 'A';
-      }
-      const lowC = rawCourseInput.toLowerCase();
-      if (lowC.includes('pre-kinder') || lowC.includes('prekinder') || lowC.includes('1er nivel')) {
-        studentData.cod_tipo_ensenanza = 10;
-        studentData.cod_grado = 4;
-      } else if (lowC.includes('kinder') || lowC.includes('2° nivel')) {
-        studentData.cod_tipo_ensenanza = 10;
-        studentData.cod_grado = 5;
-      } else if (lowC.includes('laboral')) {
-        studentData.cod_tipo_ensenanza = 299;
-        studentData.cod_grado = 31;
-      } else if (lowC.includes('básico') || lowC.includes('basico')) {
-        studentData.cod_tipo_ensenanza = 110;
-        const m = lowC.match(/([1-8])°?\s*b[aá]sico/);
-        if (m) studentData.cod_grado = parseInt(m[1], 10);
-      } else if (lowC.includes('medio')) {
-        if (lowC.includes('610') || lowC.includes('párvulo') || lowC.includes('parvulo') || lowC.includes('técnico niños')) {
-          studentData.cod_tipo_ensenanza = 610;
-        } else if (lowC.includes('510') || lowC.includes('industrial') || lowC.includes('mecánica') || lowC.includes('mecanica')) {
-          studentData.cod_tipo_ensenanza = 510;
-        } else {
-          studentData.cod_tipo_ensenanza = 310;
+    const txClient = pool ? await pool.connect() : null;
+    const dbExec = txClient
+      ? async (text: string, params?: any[]) => {
+          const r = await txClient.query(text, params);
+          return { rows: r.rows, rowCount: r.rowCount || 0 };
         }
-        const m = lowC.match(/([1-4])°?\s*medio/);
-        if (m) studentData.cod_grado = parseInt(m[1], 10);
+      : query;
+
+    let checkRes: any;
+    let effectiveId = canonicalTargetId;
+    let studentData: Record<string, any> = {};
+
+    try {
+      if (txClient) {
+        await txClient.query('BEGIN');
+        // Bloqueo transaccional por año lectivo: garantiza correlativos 100% secuenciales por orden de llegada incluso bajo concurrencia
+        await txClient.query('SELECT pg_advisory_xact_lock($1)', [20270000 + targetYear]);
       }
-    }
 
-    // Auto-completar funcionario responsable de matrícula desde la sesión activa si no viene especificado
-    if (!studentData.enrolled_by_name && req.user) {
-      studentData.enrolled_by_name = req.user.name;
-      studentData.enrolled_by_run = req.user.run;
-      studentData.enrolled_by_role = req.user.role;
-    }
-
-    booleanFields.forEach(f => {
-      if (std[f] !== undefined) {
-        studentData[f] = std[f] === true || std[f] === 1 || std[f] === 'true' || std[f] === '1' ? 1 : 0;
+      // BLINDAJE MULTI-AÑO: Si el ID recibido pertenece a OTRO año lectivo (ej. ficha 2026 re-matriculada en 2027),
+      // jamás mutar ni sobrescribir la ficha histórica. Crear o actualizar su registro propio en targetYear.
+      let existingRowById: any = null;
+      let isCrossYearClone = false;
+      if (incomingId) {
+        const idRes = await dbExec(
+          'SELECT id, run, anno, academic_year, entry_year, enrollment_number FROM students WHERE id = $1 LIMIT 1',
+          [incomingId]
+        );
+        existingRowById = idRes.rows[0] || null;
       }
-    });
 
-    numberFields.forEach(f => {
-      if (std[f] !== undefined && std[f] !== null && std[f] !== '') {
-        studentData[f] = Number(std[f]);
-      }
-    });
+      const existingRowYear = existingRowById
+        ? (Number(existingRowById.anno ?? existingRowById.academic_year ?? existingRowById.entry_year ?? 2026) || 2026)
+        : null;
 
-    // Mantener consistencia del año académico principal
-    studentData.anno = targetYear;
-    studentData.academic_year = targetYear;
-    if (!studentData.entry_year) {
-      studentData.entry_year = targetYear;
-    }
-
-    // Auto-generación de N° de Matrícula único por año lectivo (ej: 2027-001 desde el 1 en adelante)
-    const yearPrefix = `${targetYear}-`;
-    const allStdsRes = await query(
-      'SELECT id, enrollment_number FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1 OR enrollment_number LIKE $2',
-      [targetYear, `${yearPrefix}%`]
-    );
-    let maxSeq = 0;
-    const usedNumbersInYear = new Set<string>();
-    allStdsRes.rows.forEach((r: any) => {
-      if (checkRes.rows.length > 0 && r.id === effectiveId) return;
-      const str = String(r.enrollment_number || '').trim();
-      if (!str || str === 'null' || str === 'undefined') return;
-      usedNumbersInYear.add(str);
-      if (str.startsWith(yearPrefix)) {
-        const suffix = str.slice(yearPrefix.length).replace(/[^0-9]/g, '');
-        const num = parseInt(suffix, 10);
-        if (!isNaN(num) && num > maxSeq) maxSeq = num;
+      if (existingRowById && existingRowYear === targetYear) {
+        checkRes = { rows: [{ id: existingRowById.id, enrollment_number: existingRowById.enrollment_number }] };
       } else {
-        const parts = str.split('-');
-        const lastPart = parts[parts.length - 1].replace(/[^0-9]/g, '');
-        const num = parseInt(lastPart, 10);
-        if (!isNaN(num) && num > maxSeq && str.includes(String(targetYear))) maxSeq = num;
+        if (existingRowById && existingRowYear !== null && existingRowYear !== targetYear) {
+          isCrossYearClone = true;
+        }
+        checkRes = await dbExec(
+          `SELECT id, enrollment_number FROM students
+           WHERE id = $1
+              OR (UPPER(REGEXP_REPLACE(COALESCE(run, ''), '[^0-9kK]', '', 'g')) = UPPER($2)
+                  AND COALESCE(anno, academic_year, entry_year, 2026) = $3)
+           LIMIT 1`,
+          [canonicalTargetId, cleanDigits, targetYear]
+        );
       }
-    });
+      const studentId = canonicalTargetId;
 
-    const isMissingMat = !studentData.enrollment_number || studentData.enrollment_number === 'null' || studentData.enrollment_number === 'undefined';
-    const isCollisionOnNew = checkRes.rows.length === 0 && usedNumbersInYear.has(String(studentData.enrollment_number || ''));
-    if (isMissingMat || isCollisionOnNew) {
-      let candidateSeq = maxSeq + 1;
-      let candidateMat = `${targetYear}-${String(candidateSeq).padStart(3, '0')}`;
-      while (usedNumbersInYear.has(candidateMat)) {
-        candidateSeq++;
-        candidateMat = `${targetYear}-${String(candidateSeq).padStart(3, '0')}`;
+      const booleanFields = [
+        'has_religion', 'father_living', 'mother_living', 'guardian_is_financial', 'guardian_is_health_load',
+        'has_allergies', 'has_chronic_disease', 'has_psychological_care', 'has_neurological_care',
+        'pie_program', 'differential_group', 'is_repeater', 'uses_mineduc_texts', 'is_priority',
+        'is_preferential', 'is_vulnerable', 'is_high_vulnerability', 'scholarship_indigenous',
+        'scholarship_president', 'scholarship_retention', 'scholarship_junaeb',
+        'has_complementary_insurance', 'authorize_image_use'
+      ];
+
+      const stringFields = [
+        'run', 'full_name', 'first_name', 'paternal_surname', 'maternal_surname', 'document_type',
+        'birth_date', 'gender', 'nationality', 'marital_status', 'religion', 'ethnicity',
+        'indigenous_origin', 'address', 'region', 'commune', 'postal_code', 'previous_school',
+        'phone', 'mobile_phone', 'phone_type', 'email', 'email_type', 'health_system',
+        'emergency_contact_name', 'emergency_contact_phone', 'enrollment_number', 'enrollment_date',
+        'incorporation_date', 'withdrawal_date', 'withdrawal_reason', 'profesor_jefe',
+        'profesor_asignatura', 'profesor_pie', 'desc_grado', 'letra_curso', 'guardian_name',
+        'guardian_run', 'guardian_phone', 'guardian_email', 'guardian_relation', 'guardian_occupation',
+        'guardian_education', 'guardian_address', 'guardian_sec_name', 'guardian_sec_run',
+        'guardian_sec_phone', 'guardian_sec_email', 'guardian_sec_relation', 'father_name',
+        'father_run', 'father_phone', 'father_email', 'father_occupation', 'father_education',
+        'mother_name', 'mother_run', 'mother_phone', 'mother_email', 'mother_occupation',
+        'mother_education', 'lives_with', 'lives_with_other', 'family_type', 'allergies_detail',
+        'chronic_disease_detail', 'health_observations', 'psychological_care_detail',
+        'neurological_care_detail', 'pie_diagnosis', 'scholarship_other', 'observaciones',
+        'enrolled_by_name', 'enrolled_by_run', 'enrolled_by_role',
+        'complementary_insurance_name', 'complementary_insurance_coverage',
+        'image_auth_scope'
+      ];
+
+      const numberFields = [
+        'edad', 'entry_year', 'academic_year', 'anno', 'list_number', 'family_members',
+        'total_siblings', 'school_siblings', 'school_age_siblings', 'liceo_siblings',
+        'sibling_position', 'porcentaje_asistencia', 'promedio_final',
+        'cod_tipo_ensenanza', 'cod_grado'
+      ];
+
+      effectiveId = checkRes.rows.length > 0 ? checkRes.rows[0].id : studentId;
+
+      studentData = {
+        id: effectiveId,
+        run: cleanRun,
+        full_name: fullName,
+        status,
+        is_retired: isRetired,
+        anno: targetYear,
+        academic_year: targetYear
+      };
+
+      stringFields.forEach(f => {
+        if (std[f] !== undefined) {
+          studentData[f] = std[f] === '' ? null : String(std[f]).trim();
+        }
+      });
+
+      // Asegurar desc_grado, letra_curso y códigos MINEDUC si viene level_name/desc_grado
+      const rawCourseInput = String(std.desc_grado || std.level_name || std.course || '').trim();
+      if (rawCourseInput) {
+        studentData.desc_grado = rawCourseInput;
+        const parts = rawCourseInput.split(' ');
+        const lastWord = (parts[parts.length - 1] || '').toUpperCase();
+        if (['A', 'B', 'C', 'D'].includes(lastWord)) {
+          studentData.letra_curso = lastWord;
+        } else if (!studentData.letra_curso) {
+          studentData.letra_curso = 'A';
+        }
+        const lowC = rawCourseInput.toLowerCase();
+        if (lowC.includes('pre-kinder') || lowC.includes('prekinder') || lowC.includes('1er nivel')) {
+          studentData.cod_tipo_ensenanza = 10;
+          studentData.cod_grado = 4;
+        } else if (lowC.includes('kinder') || lowC.includes('2° nivel')) {
+          studentData.cod_tipo_ensenanza = 10;
+          studentData.cod_grado = 5;
+        } else if (lowC.includes('laboral')) {
+          studentData.cod_tipo_ensenanza = 299;
+          studentData.cod_grado = 31;
+        } else if (lowC.includes('básico') || lowC.includes('basico')) {
+          studentData.cod_tipo_ensenanza = 110;
+          const m = lowC.match(/([1-8])°?\s*b[aá]sico/);
+          if (m) studentData.cod_grado = parseInt(m[1], 10);
+        } else if (lowC.includes('medio')) {
+          if (lowC.includes('610') || lowC.includes('párvulo') || lowC.includes('parvulo') || lowC.includes('técnico niños')) {
+            studentData.cod_tipo_ensenanza = 610;
+          } else if (lowC.includes('510') || lowC.includes('industrial') || lowC.includes('mecánica') || lowC.includes('mecanica')) {
+            studentData.cod_tipo_ensenanza = 510;
+          } else {
+            studentData.cod_tipo_ensenanza = 310;
+          }
+          const m = lowC.match(/([1-4])°?\s*medio/);
+          if (m) studentData.cod_grado = parseInt(m[1], 10);
+        }
       }
-      studentData.enrollment_number = candidateMat;
-    }
 
-    // Calcular N° de Lista dentro del año y curso si es nuevo y viene vacío o <= 0
-    if (checkRes.rows.length === 0 && (!studentData.list_number || Number(studentData.list_number) <= 0) && studentData.desc_grado) {
-      const courseRes = await query(
-        'SELECT COALESCE(MAX(list_number), 0) AS max_list FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1 AND desc_grado = $2',
-        [targetYear, studentData.desc_grado]
+      // Auto-completar funcionario responsable de matrícula desde la sesión activa si no viene especificado
+      if (!studentData.enrolled_by_name && req.user) {
+        studentData.enrolled_by_name = req.user.name;
+        studentData.enrolled_by_run = req.user.run;
+        studentData.enrolled_by_role = req.user.role;
+      }
+
+      booleanFields.forEach(f => {
+        if (std[f] !== undefined) {
+          studentData[f] = std[f] === true || std[f] === 1 || std[f] === 'true' || std[f] === '1' ? 1 : 0;
+        }
+      });
+
+      numberFields.forEach(f => {
+        if (std[f] !== undefined && std[f] !== null && std[f] !== '') {
+          studentData[f] = Number(std[f]);
+        }
+      });
+
+      // Mantener consistencia del año académico principal
+      studentData.anno = targetYear;
+      studentData.academic_year = targetYear;
+      if (isCrossYearClone) {
+        // Conservar año de ingreso original (ej. 2026) al generar nueva ficha 2027
+        if (!studentData.entry_year && existingRowById?.entry_year) {
+          studentData.entry_year = Number(existingRowById.entry_year) || existingRowYear || targetYear;
+        } else if (!studentData.entry_year) {
+          studentData.entry_year = existingRowYear || targetYear;
+        }
+        // Proteger folio al cruzar de año: nunca pisar ni heredar el folio del año anterior
+        const curMat = String(studentData.enrollment_number || '').trim();
+        const cameFromOldYearMat = Boolean(
+          curMat &&
+          (curMat.startsWith(`${existingRowYear}-`) || curMat === String(existingRowById?.enrollment_number || '').trim())
+        );
+        if (cameFromOldYearMat) {
+          if (checkRes.rows.length > 0 && checkRes.rows[0]?.enrollment_number) {
+            studentData.enrollment_number = checkRes.rows[0].enrollment_number;
+          } else {
+            delete studentData.enrollment_number;
+          }
+        }
+        // Recalcular list_number para el nuevo curso en targetYear si aún no existe ficha en targetYear
+        if (checkRes.rows.length === 0) {
+          studentData.list_number = 0;
+        }
+      } else if (!studentData.entry_year) {
+        studentData.entry_year = targetYear;
+      }
+
+      // Auto-generación atómica de N° de Matrícula por año lectivo (formato estrictamente ^YYYY-\d{1,4}$)
+      const allStdsRes = await dbExec(
+        'SELECT id, enrollment_number FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1',
+        [targetYear]
       );
-      studentData.list_number = Number(courseRes.rows[0]?.max_list || 0) + 1;
+      let maxSeq = 0;
+      const usedNumbersInYear = new Set<string>();
+      const strictYearSeqRegex = new RegExp(`^${targetYear}[-\\s]+(\\d{1,4})$`);
+      const strictCleanHyphenRegex = new RegExp(`^${targetYear}-(\\d{1,4})$`);
+      allStdsRes.rows.forEach((r: any) => {
+        if (checkRes.rows.length > 0 && r.id === effectiveId) return;
+        const str = String(r.enrollment_number || '').trim();
+        if (!str || str === 'null' || str === 'undefined') return;
+        usedNumbersInYear.add(str);
+        const strictMatch = str.match(strictYearSeqRegex);
+        if (strictMatch) {
+          const num = parseInt(strictMatch[1], 10);
+          if (!isNaN(num) && num < 100000 && num > maxSeq) maxSeq = num;
+        }
+      });
+
+      const nextAutoMat = () => {
+        let candidateSeq = maxSeq + 1;
+        let candidateMat = `${targetYear}-${String(candidateSeq).padStart(3, '0')}`;
+        while (usedNumbersInYear.has(candidateMat)) {
+          candidateSeq++;
+          candidateMat = `${targetYear}-${String(candidateSeq).padStart(3, '0')}`;
+        }
+        return candidateMat;
+      };
+
+      const existingTargetMat = checkRes.rows.length > 0 ? String(checkRes.rows[0]?.enrollment_number || '').trim() : '';
+      const hasValidExistingMat = Boolean(
+        existingTargetMat &&
+        existingTargetMat !== 'null' &&
+        existingTargetMat !== 'undefined' &&
+        strictCleanHyphenRegex.test(existingTargetMat)
+      );
+
+      if (checkRes.rows.length === 0) {
+        // Nueva matrícula en este año: asignar SIEMPRE correlativo automático definitivo por orden de llegada
+        studentData.enrollment_number = nextAutoMat();
+      } else if (hasValidExistingMat) {
+        // Edición de matrícula existente: conservar intacto su folio oficial asignado
+        studentData.enrollment_number = existingTargetMat;
+      } else if (!studentData.enrollment_number || !strictCleanHyphenRegex.test(String(studentData.enrollment_number).trim())) {
+        // Edición de registro antiguo sin folio válido: asignar siguiente correlativo automático limpio
+        studentData.enrollment_number = nextAutoMat();
+      }
+
+      // Calcular N° de Lista dentro del año y curso si es nuevo y viene vacío o <= 0
+      if (checkRes.rows.length === 0 && (!studentData.list_number || Number(studentData.list_number) <= 0) && studentData.desc_grado) {
+        const courseRes = await dbExec(
+          'SELECT COALESCE(MAX(list_number), 0) AS max_list FROM students WHERE COALESCE(anno, academic_year, entry_year, 2026) = $1 AND desc_grado = $2',
+          [targetYear, studentData.desc_grado]
+        );
+        studentData.list_number = Number(courseRes.rows[0]?.max_list || 0) + 1;
+      }
+
+      if (checkRes.rows.length > 0) {
+        // UPDATE
+        const keys = Object.keys(studentData).filter(k => k !== 'id');
+        const setClauses = keys.map((k, idx) => `${k} = $${idx + 1}`).join(', ');
+        const values = keys.map(k => studentData[k]);
+        values.push(effectiveId);
+
+        await dbExec(`UPDATE students SET ${setClauses} WHERE id = $${values.length}`, values);
+      } else {
+        // INSERT
+        const keys = Object.keys(studentData);
+        const cols = keys.join(', ');
+        const placeholders = keys.map((_, idx) => `$${idx + 1}`).join(', ');
+        const values = keys.map(k => studentData[k]);
+
+        await dbExec(`INSERT INTO students (${cols}) VALUES (${placeholders})`, values);
+      }
+
+      if (txClient) {
+        await txClient.query('COMMIT');
+      }
+    } catch (txErr) {
+      if (txClient) {
+        await txClient.query('ROLLBACK').catch(() => {});
+      }
+      throw txErr;
+    } finally {
+      if (txClient) txClient.release();
     }
 
     if (checkRes.rows.length > 0) {
-      // UPDATE
-      const keys = Object.keys(studentData).filter(k => k !== 'id');
-      const setClauses = keys.map((k, idx) => `${k} = $${idx + 1}`).join(', ');
-      const values = keys.map(k => studentData[k]);
-      values.push(effectiveId);
-
-      await query(`UPDATE students SET ${setClauses} WHERE id = $${values.length}`, values);
       await logAudit(req, 'UPDATE_STUDENT', `Ficha del estudiante ${fullName} (${cleanRun}) actualizada (Año ${targetYear})`);
     } else {
-      // INSERT
-      const keys = Object.keys(studentData);
-      const cols = keys.join(', ');
-      const placeholders = keys.map((_, idx) => `$${idx + 1}`).join(', ');
-      const values = keys.map(k => studentData[k]);
-
-      await query(`INSERT INTO students (${cols}) VALUES (${placeholders})`, values);
       await logAudit(req, 'CREATE_STUDENT', `Nuevo estudiante ${fullName} (${cleanRun}) matriculado en Año ${targetYear} con N° ${studentData.enrollment_number}`);
     }
 
@@ -9030,7 +9267,8 @@ router.get('/courses/teachers-summary', authMiddleware, async (req: Request, res
                     father_name, father_run, mother_name, mother_run, is_retired, list_number
              FROM students
              WHERE COALESCE(is_retired, 0) = 0
-             ORDER BY desc_grado ASC, letra_curso ASC, list_number ASC, full_name ASC`).catch(() => ({ rows: [] })),
+               AND COALESCE(anno, academic_year, entry_year, 2026) = $1
+             ORDER BY desc_grado ASC, letra_curso ASC, list_number ASC, full_name ASC`, [Number(req.query.year || req.query.academic_year || 2026) || 2026]).catch(() => ({ rows: [] })),
       query('SELECT teacher_email, teacher_name, courses_allowed FROM pie_course_permissions').catch(() => ({ rows: [] }))
     ]);
 
@@ -10262,13 +10500,15 @@ router.get('/interviews/search-entities', authMiddleware, async (req: Request, r
     return res.json({ students: [], staff: [], guardians: [] });
   }
   const term = `%${q}%`;
+  const searchYear = Number(req.query.year || 2026) || 2026;
   try {
     const studentsPromise = query(
       `SELECT id, run, full_name, desc_grado, profesor_jefe, profesor_asignatura, profesor_pie, guardian_name, guardian_run, guardian_phone, guardian_relation
        FROM students
-       WHERE full_name LIKE $1 OR run LIKE $1
+       WHERE (full_name LIKE $1 OR run LIKE $1)
+         AND COALESCE(anno, academic_year, entry_year, 2026) = $2
        LIMIT 8`,
-      [term]
+      [term, searchYear]
     ).catch(() => ({ rows: [] }));
 
     const staffPromise = query(
@@ -10283,8 +10523,9 @@ router.get('/interviews/search-entities', authMiddleware, async (req: Request, r
       `SELECT id as student_id, guardian_name, guardian_run, guardian_phone, guardian_relation, full_name as student_name, desc_grado as student_course, profesor_jefe, profesor_asignatura, profesor_pie
        FROM students
        WHERE guardian_name IS NOT NULL AND guardian_name != '' AND (guardian_name LIKE $1 OR guardian_run LIKE $1)
+         AND COALESCE(anno, academic_year, entry_year, 2026) = $2
        LIMIT 8`,
-      [term]
+      [term, searchYear]
     ).catch(() => ({ rows: [] }));
 
     const [studentsRes, staffRes, guardiansRes] = await Promise.all([studentsPromise, staffPromise, guardiansPromise]);

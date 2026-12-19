@@ -356,8 +356,8 @@ export const EvaluationsPieModule: React.FC<EvaluationsPieModuleProps> = ({ toke
 
 
     Promise.all([
-      fetch('/api/courses', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(r => r.json()).catch(() => ({ courses: [] })),
-      fetch('/api/students', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(r => r.json()).catch(() => ([]))
+      fetch('/api/courses?year=2026', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(r => r.json()).catch(() => ({ courses: [] })),
+      fetch('/api/students?year=2026', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(r => r.json()).catch(() => ([]))
     ]).then(([coursesRes, studentsData]) => {
       const stds = Array.isArray(studentsData) ? studentsData : [];
       setAllStudents(stds);

@@ -134,7 +134,7 @@ export const InspectorPassesModule: React.FC<InspectorPassesModuleProps> = ({ to
   const fetchStudents = async () => {
     setLoadingStudents(true);
     try {
-      const res = await fetch('/api/students', { headers: { Authorization: `Bearer ${token}` } });
+      const res = await fetch('/api/students?year=2026', { headers: { Authorization: `Bearer ${token}` } });
       const data = await res.json();
       const list = Array.isArray(data) ? data : [];
       setStudents(list);

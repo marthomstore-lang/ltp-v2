@@ -239,7 +239,8 @@ export const PrintGradeReportModal: React.FC<PrintGradeReportModalProps> = ({
   const getStudentEvaluation = (st: StudentReportData) => {
     const key = getStudentReportKey(st);
     const byId = allReportsMap[key];
-    const byRun = st.run ? allReportsMap[String(st.run).trim()] : undefined;
+    const isBaseYear2026 = (Number(academicYear) || 2026) === 2026;
+    const byRun = isBaseYear2026 && st.run ? allReportsMap[String(st.run).trim()] : undefined;
     return byId || byRun || { sem1: {}, sem2: {}, observations: '' };
   };
 

@@ -59,7 +59,7 @@ export const ObservationsModule: React.FC<ObservationsModuleProps> = ({ token })
     try {
       const [resObs, resStd] = await Promise.all([
         fetch('/api/observations', { headers: { Authorization: `Bearer ${token}` } }),
-        fetch('/api/students', { headers: { Authorization: `Bearer ${token}` } })
+        fetch('/api/students?year=2026', { headers: { Authorization: `Bearer ${token}` } })
       ]);
 
       const dataObs = await resObs.json();

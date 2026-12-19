@@ -131,7 +131,7 @@ export const PedagogicalTripsModule: React.FC<PedagogicalTripsModuleProps> = ({ 
 
   const loadStudents = async () => {
     try {
-      const res = await fetch('/api/students', {
+      const res = await fetch('/api/students?year=2026', {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {

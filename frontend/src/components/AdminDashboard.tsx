@@ -741,10 +741,17 @@ export const AdminDashboard: React.FC = () => {
     })
   );
 
-  // Mapa para asociar estudiantes con sus cursos
+  // Mapa para asociar estudiantes con sus cursos (priorizando selectedYear para llaves por RUT/Nombre)
   const studentCourseMap = useMemo(() => {
     const map = new Map<string, string>();
-    students.forEach(s => {
+    const sorted = [...students].sort((a, b) => {
+      const aY = getStudentYear(a);
+      const bY = getStudentYear(b);
+      const aScore = aY === selectedYear ? 2 : aY === 2026 ? 1 : 0;
+      const bScore = bY === selectedYear ? 2 : bY === 2026 ? 1 : 0;
+      return aScore - bScore;
+    });
+    sorted.forEach(s => {
       const course = getStudentCourse(s);
       if (!course) return;
       if (s.id) map.set(s.id.toLowerCase(), course);
@@ -752,7 +759,7 @@ export const AdminDashboard: React.FC = () => {
       if (s.full_name) map.set(s.full_name.toLowerCase().trim(), course);
     });
     return map;
-  }, [students]);
+  }, [students, selectedYear]);
 
   // Lista de docentes detectados en auditoría
   const auditTeachersList = useMemo(() => {

@@ -148,10 +148,11 @@ export async function importScratchReportsIfAvailable() {
       const rawRunDigits = cleanRun.replace(/[^0-9kK]/g, '').toUpperCase();
       let targetRun = cleanRun;
 
-      // Buscar si el estudiante ya existe en la base de datos oficial por RUN limpio
+      // Buscar si el estudiante ya existe en la base de datos oficial por RUN limpio (priorizando año 2026 y matrícula activa)
       const existingStudentRes = await query(`
         SELECT id, run, pie_diagnosis, pie_program, full_name, desc_grado FROM students 
         WHERE REPLACE(REPLACE(run, '.', ''), '-', '') = $1
+        ORDER BY COALESCE(anno, academic_year, entry_year, 2026) ASC, COALESCE(is_retired, 0) ASC
         LIMIT 1
       `, [rawRunDigits]).catch(() => ({ rows: [] }));
 
@@ -390,9 +391,11 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
         s.pie_diagnosis,
         s.pie_program,
         s.profesor_jefe,
-        s.profesor_pie
+        s.profesor_pie,
+        COALESCE(s.is_retired, 0) AS student_is_retired
       FROM mineduc_reports r
       LEFT JOIN students s ON (s.run = r.student_run OR REPLACE(REPLACE(s.run, '.', ''), '-', '') = REPLACE(REPLACE(r.student_run, '.', ''), '-', ''))
+        AND COALESCE(s.anno, s.academic_year, s.entry_year, 2026) = COALESCE(r.academic_year, 2026)
       WHERE (r.academic_year = $1 OR $1 IS NULL)
     `;
     const params: any[] = [academicYear];
@@ -441,6 +444,16 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
         } catch (_) {}
       }
     }
+    // Consolidar una fila por informe MINEDUC priorizando matrícula vigente si hubo traslado/cambio de curso en el mismo año
+    const dedupReportsMap = new Map<string, any>();
+    for (const row of rows) {
+      const k = String(row.id || '');
+      const prev = dedupReportsMap.get(k);
+      if (!prev || (Number(prev.student_is_retired || 0) === 1 && Number(row.student_is_retired || 0) === 0)) {
+        dedupReportsMap.set(k, row);
+      }
+    }
+    rows = Array.from(dedupReportsMap.values());
     res.json(rows);
   } catch (err: any) {
     console.error('Error al listar informes MINEDUC:', err);
@@ -455,7 +468,7 @@ router.get('/student-context/:run', authMiddleware, async (req: Request, res: Re
   try {
     const rawRun = req.params.run || '';
     const cleanRun = rawRun.replace(/\./g, '').replace(/-/g, '').trim().toUpperCase();
-    const { studentId, course } = req.query;
+    const { studentId, course, year } = req.query;
 
     if (!cleanRun) {
       return res.status(400).json({ error: 'RUT de estudiante requerido.' });
@@ -480,13 +493,19 @@ router.get('/student-context/:run', authMiddleware, async (req: Request, res: Re
     if (studentId) {
       sParams.push(studentId);
       studentSql += ` AND id = $${sParams.length}`;
-    } else if (course) {
-      sParams.push(course);
-      studentSql += ` AND desc_grado = $${sParams.length}`;
+    } else {
+      if (year && !isNaN(Number(year))) {
+        sParams.push(Number(year));
+        studentSql += ` AND COALESCE(anno, academic_year, entry_year, 2026) = $${sParams.length}`;
+      }
+      if (course) {
+        sParams.push(course);
+        studentSql += ` AND desc_grado = $${sParams.length}`;
+      }
     }
 
-    // Si no se especificó curso o id, priorizar matrícula activa (is_retired = 0)
-    studentSql += ` ORDER BY is_retired ASC LIMIT 1`;
+    // Si no se especificó id, priorizar matrícula activa (is_retired = 0) y año lectivo base (2026)
+    studentSql += ` ORDER BY COALESCE(is_retired, 0) ASC, COALESCE(anno, academic_year, entry_year, 2026) ASC LIMIT 1`;
 
     const studentRes = await query(studentSql, sParams);
 
@@ -655,7 +674,9 @@ router.get('/:id', authMiddleware, async (req: Request, res: Response) => {
         s.profesor_pie
       FROM mineduc_reports r
       LEFT JOIN students s ON s.run = r.student_run
+        AND COALESCE(s.anno, s.academic_year, s.entry_year, 2026) = COALESCE(r.academic_year, 2026)
       WHERE r.id = $1
+      ORDER BY COALESCE(s.is_retired, 0) ASC
       LIMIT 1
     `, [id]);
 

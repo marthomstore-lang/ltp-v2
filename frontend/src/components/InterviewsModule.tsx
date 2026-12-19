@@ -192,8 +192,8 @@ export const InterviewsModule: React.FC<InterviewsModuleProps> = ({ token }) => 
   useEffect(() => {
     loadInterviews();
 
-    // Precargar alumnos y funcionarios para búsqueda instantánea
-    fetch('/api/students', { headers: { Authorization: `Bearer ${token}` } })
+    // Precargar alumnos y funcionarios para búsqueda instantánea (año lectivo activo)
+    fetch('/api/students?year=2026', { headers: { Authorization: `Bearer ${token}` } })
       .then(r => r.json())
       .then(data => {
         if (Array.isArray(data)) setCachedStudents(data);

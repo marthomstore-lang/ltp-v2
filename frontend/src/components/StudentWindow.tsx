@@ -122,11 +122,15 @@ const normalizeReligionValue = (val: any): string => {
 };
 
 const buildInitialFormState = (student: any, user: any) => {
-  const targetYear = Number(student?.anno || student?.academic_year || student?.entry_year || 2027) || 2027;
+  const targetYear = student?.id
+    ? getStudentYear(student)
+    : (Number(student?.anno || student?.academic_year || student?.entry_year || 2027) || 2027);
   const todayIso = getTodayIsoDate();
   const normalizedReligion = normalizeReligionValue(student?.religion);
   return {
     ...student,
+    _originalRecordId: student?.id || undefined,
+    _originalRecordYear: student?.id ? targetYear : undefined,
     has_complementary_insurance: student?.has_complementary_insurance ? 1 : 0,
     complementary_insurance_name: student?.complementary_insurance_name || '',
     complementary_insurance_coverage: student?.complementary_insurance_coverage || '',
@@ -706,7 +710,9 @@ export const StudentWindow: React.FC<StudentWindowProps> = ({ student, onClose, 
       const savedStudent = { ...payload, ...(data.student || {}) };
       setFormData((prev: any) => ({
         ...prev,
-        ...savedStudent
+        ...savedStudent,
+        _originalRecordId: savedStudent.id || prev._originalRecordId,
+        _originalRecordYear: targetYear
       }));
       setReligionChoice(resolveReligionChoice(savedStudent.religion));
       setHasSavedSession(true);
@@ -1138,45 +1144,49 @@ export const StudentWindow: React.FC<StudentWindowProps> = ({ student, onClose, 
                   </div>
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
-                      <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#4338ca', margin: 0 }}>N° de Matrícula (Único) <span style={{ color: '#dc2626' }}>*</span></label>
-                      {!readOnly && !formData.id && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const y = Number(formData.anno || formData.academic_year || 2027);
-                            const autoNum = getNextEnrollmentNumberForYear(allStudents, y);
-                            setManualEnrollmentEdited(false);
-                            setFormData((prev: any) => ({ ...prev, enrollment_number: autoNum, numero_matricula: autoNum }));
-                          }}
-                          title="Recalcular correlativo automático desde el 1 para este año"
-                          style={{
-                            border: 'none',
-                            background: '#e0e7ff',
-                            color: '#3730a3',
-                            fontSize: '0.68rem',
-                            fontWeight: 800,
-                            borderRadius: '5px',
-                            padding: '1px 6px',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '2px'
-                          }}
-                        >
-                          <RefreshCw size={10} /> Auto
-                        </button>
-                      )}
+                      <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#4338ca', margin: 0 }}>N° de Matrícula (Automático) <span style={{ color: '#dc2626' }}>*</span></label>
+                      <span
+                        title="Correlativo automático secuencial asignado por fecha y hora al guardar"
+                        style={{
+                          background: '#e0e7ff',
+                          color: '#3730a3',
+                          fontSize: '0.66rem',
+                          fontWeight: 800,
+                          borderRadius: '5px',
+                          padding: '1px 6px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '3px'
+                        }}
+                      >
+                        {!readOnly && !formData.id && (
+                          <RefreshCw
+                            size={10}
+                            onClick={() => {
+                              const y = Number(formData.anno || formData.academic_year || 2027);
+                              const autoNum = getNextEnrollmentNumberForYear(allStudents, y);
+                              setManualEnrollmentEdited(false);
+                              setFormData((prev: any) => ({ ...prev, enrollment_number: autoNum, numero_matricula: autoNum }));
+                            }}
+                            style={{ cursor: 'pointer' }}
+                          />
+                        )}
+                        Automático
+                      </span>
                     </div>
                     <input
                       type="text"
+                      readOnly
                       value={formData.enrollment_number || ''}
-                      onChange={e => {
-                        setManualEnrollmentEdited(true);
-                        handleChange('enrollment_number', e.target.value);
-                      }}
                       placeholder={`${formData.anno || 2027}-001`}
-                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '8px', border: '2px solid #6366f1', fontWeight: 800, color: '#312e81', fontSize: '0.85rem', background: '#f5f3ff', boxSizing: 'border-box' }}
+                      title="Asignado automáticamente por orden cronológico de matrícula (solo lectura)"
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '8px', border: '2px solid #818cf8', fontWeight: 800, color: '#312e81', fontSize: '0.85rem', background: '#eef2ff', boxSizing: 'border-box', cursor: 'not-allowed' }}
                     />
+                    <div style={{ marginTop: '0.25rem', fontSize: '0.68rem', color: '#4f46e5', fontWeight: 600 }}>
+                      {formData.id
+                        ? 'Folio oficial bloqueado para mantener el correlativo histórico.'
+                        : 'Se confirmará el correlativo definitivo por orden de llegada al guardar.'}
+                    </div>
                   </div>
                   <div>
                     <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '0.4rem' }}>N° de Lista en Libro ({formData.anno || 2027})</label>
@@ -1370,6 +1380,37 @@ export const StudentWindow: React.FC<StudentWindowProps> = ({ student, onClose, 
                       value={formData.anno || 2027}
                       onChange={e => {
                         const newYear = parseInt(e.target.value, 10) || 2027;
+                        const origId = formData._originalRecordId;
+                        const origYear = formData._originalRecordYear;
+                        if (origId && origYear && (newYear !== origYear || formData.id !== origId)) {
+                          const curRunKey = String(formData.run || '').replace(/[^0-9kK]/g, '').toLowerCase();
+                          const existingTarget = curRunKey
+                            ? allStudents.find((s: any) => String(s.run || '').replace(/[^0-9kK]/g, '').toLowerCase() === curRunKey && getStudentYear(s) === newYear)
+                            : null;
+                          if (existingTarget) {
+                            const targetState = buildInitialFormState(existingTarget, user);
+                            setFormData({
+                              ...targetState,
+                              _originalRecordId: origId,
+                              _originalRecordYear: origYear,
+                              _switchedFromYear: newYear !== origYear ? origYear : undefined
+                            });
+                            setReligionChoice(resolveReligionChoice(existingTarget.religion));
+                            setManualEnrollmentEdited(Boolean(existingTarget.enrollment_number));
+                            return;
+                          }
+                          if (newYear !== origYear) {
+                            const prepared = prepareStudentForYearEnrollment(formData, newYear, allStudents, { targetYearCourses: [] });
+                            setFormData({
+                              ...prepared,
+                              _originalRecordId: origId,
+                              _originalRecordYear: origYear,
+                              _switchedFromYear: origYear
+                            });
+                            setManualEnrollmentEdited(false);
+                            return;
+                          }
+                        }
                         setFormData((prev: any) => {
                           const next: any = { ...prev, anno: newYear, academic_year: newYear };
                           if (!prev.id && !manualEnrollmentEdited) {
@@ -1388,6 +1429,11 @@ export const StudentWindow: React.FC<StudentWindowProps> = ({ student, onClose, 
                       <option value={2029}>Año Escolar 2029</option>
                       <option value={2030}>Año Escolar 2030</option>
                     </select>
+                    {formData._switchedFromYear && formData._switchedFromYear !== (formData.anno || 2027) && (
+                      <div style={{ marginTop: '0.35rem', fontSize: '0.7rem', fontWeight: 700, color: '#4338ca', background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: '6px', padding: '0.25rem 0.45rem', lineHeight: 1.3 }}>
+                        Matrícula independiente {formData.anno}: el registro histórico {formData._switchedFromYear} permanece intacto.
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '0.4rem' }}>Nombre y Apellidos Funcionario</label>

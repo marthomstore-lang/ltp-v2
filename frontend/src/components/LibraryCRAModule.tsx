@@ -185,7 +185,7 @@ export const LibraryCRAModule: React.FC<Props> = ({ token, user }) => {
   };
 
   const loadStudents = () => {
-    fetch('/api/students', { headers: { Authorization: `Bearer ${token}` } })
+    fetch('/api/students?year=2026', { headers: { Authorization: `Bearer ${token}` } })
       .then(res => res.json())
       .then(data => setStudentsList(Array.isArray(data) ? data : []))
       .catch(err => console.error(err));

@@ -511,15 +511,10 @@ export const getNextEnrollmentNumberForYear = (
     const belongsToTargetYear = sYear === yearInt || raw.startsWith(prefix);
     if (!belongsToTargetYear) return;
 
-    if (raw.startsWith(prefix)) {
-      const suffix = raw.slice(prefix.length).replace(/[^0-9]/g, '');
-      const n = parseInt(suffix, 10);
-      if (!isNaN(n) && n > maxSeq) maxSeq = n;
-    } else if (sYear === yearInt) {
-      const parts = raw.split('-');
-      const lastPart = parts[parts.length - 1].replace(/[^0-9]/g, '');
-      const n = parseInt(lastPart, 10);
-      if (!isNaN(n) && n > maxSeq) maxSeq = n;
+    const strictMatch = raw.match(new RegExp(`^${yearInt}[-\\s]+(\\d{1,4})$`));
+    if (strictMatch) {
+      const n = parseInt(strictMatch[1], 10);
+      if (!isNaN(n) && n < 100000 && n > maxSeq) maxSeq = n;
     }
   });
 

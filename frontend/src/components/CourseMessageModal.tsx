@@ -210,8 +210,8 @@ export const CourseMessageModal: React.FC<CourseMessageModalProps> = ({
     fetchHistory();
 
     Promise.all([
-      fetch('/api/courses', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ({ courses: [] })),
-      fetch('/api/students', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => [])
+      fetch('/api/courses?year=2026', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ({ courses: [] })),
+      fetch('/api/students?year=2026', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => [])
     ]).then(([coursesRes, studentsData]) => {
       const set = new Set<string>();
 

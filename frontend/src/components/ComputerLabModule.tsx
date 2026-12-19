@@ -126,8 +126,8 @@ export const ComputerLabModule: React.FC<ComputerLabModuleProps> = ({ token, use
     loadSubjects();
 
     Promise.all([
-      fetch('/api/courses', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(r => r.json()).catch(() => ({ courses: [] })),
-      fetch('/api/students', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(r => r.json()).catch(() => ([]))
+      fetch('/api/courses?year=2026', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(r => r.json()).catch(() => ({ courses: [] })),
+      fetch('/api/students?year=2026', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(r => r.json()).catch(() => ([]))
     ]).then(([coursesRes, studentsData]) => {
       const savedCourses = (coursesRes && Array.isArray(coursesRes.courses)) ? coursesRes.courses.map((c: any) => c.name) : [];
       const studentCourses = (Array.isArray(studentsData) && studentsData.length > 0)

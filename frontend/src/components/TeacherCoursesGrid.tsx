@@ -145,8 +145,8 @@ export const TeacherCoursesGrid: React.FC<TeacherCoursesGridProps> = ({ onSelect
     setLoading(true);
     Promise.all([
       fetch('/api/assignments', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => []),
-      fetch('/api/courses', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ({ courses: [] })),
-      fetch('/api/students', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => []),
+      fetch(`/api/courses?year=${selectedYear}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => ({ courses: [] })),
+      fetch(`/api/students?year=${selectedYear}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => []),
       fetch(`/api/grades/averages-summary?year=${selectedYear}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()).catch(() => [])
     ]).then(([assignmentsData, coursesRes, studentsData, averagesData]) => {
       setAssignments(Array.isArray(assignmentsData) ? assignmentsData : []);

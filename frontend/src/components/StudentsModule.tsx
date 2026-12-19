@@ -10,6 +10,8 @@ import {
   UserX,
   Printer,
   ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
   Compass,
   ShieldAlert,
   Plus
@@ -66,6 +68,15 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
 
   const [courseFilter, setCourseFilter] = useState<string>('Todos');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'course_default' | 'enrollment_asc' | 'enrollment_desc' | 'name_asc' | 'name_desc'>(() => {
+    try {
+      const saved = localStorage.getItem('ltp_students_sort_by');
+      if (saved === 'course_default' || saved === 'enrollment_asc' || saved === 'enrollment_desc' || saved === 'name_asc' || saved === 'name_desc') {
+        return saved;
+      }
+    } catch (_) {}
+    return 'course_default';
+  });
   const [selectedStudent, setSelectedStudent] = useState<any | null>(null);
   const [printStudent, setPrintStudent] = useState<any | null>(null);
   const [showReorderModal, setShowReorderModal] = useState<boolean>(false);
@@ -247,9 +258,46 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
   const pctVarones = matriculaActiva > 0 ? Math.round((varonesActivos / matriculaActiva) * 100) : 0;
   const pctDamas = matriculaActiva > 0 ? Math.round((damasActivas / matriculaActiva) * 100) : 0;
 
-  // Filtrado final con búsqueda
+  const updateSortBy = (mode: 'course_default' | 'enrollment_asc' | 'enrollment_desc' | 'name_asc' | 'name_desc') => {
+    setSortBy(mode);
+    try {
+      localStorage.setItem('ltp_students_sort_by', mode);
+    } catch (_) {}
+  };
+
+  // Filtrado y ordenamiento final
   const filteredStudents = useMemo(() => {
-    let list = sortStudentsList(scopeStudents);
+    let list = sortBy === 'course_default' ? sortStudentsList(scopeStudents) : [...scopeStudents];
+
+    if (sortBy === 'enrollment_asc' || sortBy === 'enrollment_desc') {
+      const parseMatKey = (st: any): number | null => {
+        const raw = String(st?.enrollment_number || st?.numero_matricula || '').trim();
+        if (!raw || raw.toLowerCase() === 'null' || raw.toLowerCase() === 'undefined') return null;
+        const m = raw.match(/^(\d{4})[-\s]+(\d+)$/);
+        if (m) return parseInt(m[1], 10) * 1_000_000 + parseInt(m[2], 10);
+        const digits = raw.replace(/\D/g, '');
+        return digits ? parseInt(digits, 10) : null;
+      };
+      list.sort((a, b) => {
+        const ka = parseMatKey(a);
+        const kb = parseMatKey(b);
+        if (ka === null && kb === null) {
+          return String(a.full_name || '').localeCompare(String(b.full_name || ''), 'es', { sensitivity: 'base' });
+        }
+        if (ka === null) return 1;
+        if (kb === null) return -1;
+        if (ka !== kb) return sortBy === 'enrollment_asc' ? ka - kb : kb - ka;
+        return String(a.full_name || '').localeCompare(String(b.full_name || ''), 'es', { sensitivity: 'base' });
+      });
+    } else if (sortBy === 'name_asc' || sortBy === 'name_desc') {
+      list.sort((a, b) => {
+        const na = String(a.full_name || a.Nombres || '').trim();
+        const nb = String(b.full_name || b.Nombres || '').trim();
+        const cmp = na.localeCompare(nb, 'es', { sensitivity: 'base' });
+        return sortBy === 'name_asc' ? cmp : -cmp;
+      });
+    }
+
     if (!searchTerm.trim()) return list;
     const q = searchTerm.toLowerCase().trim();
     return list.filter(s => {
@@ -258,7 +306,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
       const mat = String(s.enrollment_number || s.numero_matricula || '').toLowerCase();
       return run.includes(q) || name.includes(q) || mat.includes(q);
     });
-  }, [scopeStudents, searchTerm]);
+  }, [scopeStudents, searchTerm, sortBy]);
 
   return (
     <div className="students-module-container" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -600,7 +648,42 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                background: sortBy !== 'course_default' ? '#eef2ff' : '#f8fafc',
+                border: sortBy !== 'course_default' ? '1px solid #a5b4fc' : '1px solid #cbd5e1',
+                borderRadius: '10px',
+                padding: '0.42rem 0.75rem'
+              }}
+            >
+              <ArrowUpDown size={15} color={sortBy !== 'course_default' ? '#4338ca' : '#64748b'} />
+              <span style={{ fontSize: '0.78rem', fontWeight: 700, color: sortBy !== 'course_default' ? '#3730a3' : '#475569' }}>
+                Ordenar:
+              </span>
+              <select
+                value={sortBy}
+                onChange={e => updateSortBy(e.target.value as any)}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  outline: 'none',
+                  fontWeight: 800,
+                  fontSize: '0.82rem',
+                  color: sortBy !== 'course_default' ? '#312e81' : '#0f172a',
+                  cursor: 'pointer'
+                }}
+              >
+                <option value="course_default">Curso y N° Lista (Libro)</option>
+                <option value="enrollment_asc">N° Matrícula (1 → Último)</option>
+                <option value="enrollment_desc">N° Matrícula (Último → 1)</option>
+                <option value="name_asc">Nombre Completo (A → Z)</option>
+                <option value="name_desc">Nombre Completo (Z → A)</option>
+              </select>
+            </div>
             <Badge variant={searchTerm ? 'purple' : 'neutral'} size="md">
               <Users size={14} style={{ marginRight: '4px' }} />
               {filteredStudents.length} estudiantes {searchTerm ? `de ${scopeStudents.length}` : 'visibles'}
@@ -614,10 +697,58 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
         <table>
           <thead>
             <tr>
-              <th style={{ width: '85px' }}>N° Lista</th>
-              <th style={{ width: '150px' }}>RUN / Matrícula</th>
-              <th>Nombre Completo</th>
-              <th style={{ width: '130px' }}>Curso</th>
+              <th
+                style={{ width: '88px', cursor: 'pointer', userSelect: 'none' }}
+                onClick={() => updateSortBy('course_default')}
+                title="Ordenar por Curso y N° de Lista"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  N° Lista
+                  {sortBy === 'course_default' && <ArrowUp size={12} color="#4f46e5" />}
+                </span>
+              </th>
+              <th
+                style={{ width: '175px', cursor: 'pointer', userSelect: 'none' }}
+                onClick={() => updateSortBy(sortBy === 'enrollment_asc' ? 'enrollment_desc' : 'enrollment_asc')}
+                title="Clic para ordenar por N° de Matrícula (Ascendente / Descendente)"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: sortBy.startsWith('enrollment_') ? '#4338ca' : undefined }}>
+                  RUN / Matrícula
+                  {sortBy === 'enrollment_asc' ? (
+                    <ArrowUp size={13} color="#4338ca" />
+                  ) : sortBy === 'enrollment_desc' ? (
+                    <ArrowDown size={13} color="#4338ca" />
+                  ) : (
+                    <ArrowUpDown size={12} color="#94a3b8" />
+                  )}
+                </span>
+              </th>
+              <th
+                style={{ cursor: 'pointer', userSelect: 'none' }}
+                onClick={() => updateSortBy(sortBy === 'name_asc' ? 'name_desc' : 'name_asc')}
+                title="Clic para ordenar alfabéticamente (A-Z / Z-A)"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: sortBy.startsWith('name_') ? '#4338ca' : undefined }}>
+                  Nombre Completo
+                  {sortBy === 'name_asc' ? (
+                    <ArrowUp size={13} color="#4338ca" />
+                  ) : sortBy === 'name_desc' ? (
+                    <ArrowDown size={13} color="#4338ca" />
+                  ) : (
+                    <ArrowUpDown size={12} color="#94a3b8" />
+                  )}
+                </span>
+              </th>
+              <th
+                style={{ width: '145px', cursor: 'pointer', userSelect: 'none' }}
+                onClick={() => updateSortBy('course_default')}
+                title="Clic para ordenar por Curso y N° de Lista"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: sortBy === 'course_default' ? '#4338ca' : undefined }}>
+                  Curso
+                  {sortBy === 'course_default' && <ArrowUp size={12} color="#4338ca" />}
+                </span>
+              </th>
               <th>Profesor Jefe</th>
               <th style={{ width: '220px', textAlign: 'center' }}>Acciones</th>
             </tr>
@@ -700,7 +831,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                         </strong>
                       </div>
                       {(s.enrollment_number || s.numero_matricula) && (
-                        <div style={{ fontSize: '0.72rem', color: '#6366f1', fontWeight: 700, marginTop: '2px' }}>
+                        <div style={{ fontSize: '0.73rem', color: '#4f46e5', fontWeight: 700, marginTop: '2px', whiteSpace: 'nowrap' }}>
                           Matrícula: {s.enrollment_number || s.numero_matricula}
                         </div>
                       )}

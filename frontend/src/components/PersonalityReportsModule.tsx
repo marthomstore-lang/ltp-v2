@@ -353,14 +353,14 @@ export const PersonalityReportsModule: React.FC<PersonalityReportsModuleProps> =
     const key = getStudentKey(st);
     const byId = allReportsMap[key];
     const runKey = st?.run || st?.RUT ? String(st.run || st.RUT).trim() : '';
-    const byRun = runKey ? allReportsMap[runKey] : undefined;
+    const byRun = Number(selectedYear) === 2026 && runKey ? allReportsMap[runKey] : undefined;
     return byId || byRun || { sem1: {}, sem2: {}, observations: '' };
   }
 
   const hasSavedEval = (st: any) => {
     const key = getStudentKey(st);
     const runKey = st?.run || st?.RUT ? String(st.run || st.RUT).trim() : '';
-    return Boolean(allReportsMap[key] || (runKey && allReportsMap[runKey]));
+    return Boolean(allReportsMap[key] || (Number(selectedYear) === 2026 && runKey && allReportsMap[runKey]));
   };
 
   const handleSetIndicator = (st: any, semester: 'sem1' | 'sem2', indicatorId: string, value: string) => {

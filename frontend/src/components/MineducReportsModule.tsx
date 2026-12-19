@@ -228,10 +228,10 @@ export const MineducReportsModule: React.FC<MineducReportsModuleProps> = ({
     }
   };
 
-  // Cargar estudiantes de la matrícula para el selector
+  // Cargar estudiantes de la matrícula para el selector filtrados por año seleccionado
   const loadStudents = async () => {
     try {
-      const res = await fetch('/api/students', {
+      const res = await fetch(`/api/students?year=${yearFilter}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
@@ -249,7 +249,7 @@ export const MineducReportsModule: React.FC<MineducReportsModuleProps> = ({
 
   useEffect(() => {
     loadStudents();
-  }, [token]);
+  }, [token, yearFilter]);
 
   // Obtener cursos únicos disponibles
   const coursesList = useMemo(() => {
